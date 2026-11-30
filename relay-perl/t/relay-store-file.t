@@ -1,6 +1,7 @@
 use strictures 2;
 
 use File::Temp qw(tempdir);
+use FindBin;
 use IO::Socket::UNIX;
 use JSON ();
 use Test2::V0;
@@ -373,6 +374,46 @@ subtest 'periodic compaction failure poisons the store without losing its durabl
     'the failed instance refuses subsequent reads';
   is [sort @{_ids(Overnet::Relay::Store::File->new(path => $path))}], [sort ($first->id, $next->id)],
     'reopening recovers both records already appended durably';
+};
+
+subtest 'backup write failure preserves the previous file' => sub {
+  plan skip_all => 'the injected file-size limit uses the Linux shell' if $^O ne 'linux';
+  my $dir = tempdir(CLEANUP => 1);
+  my ($source, $backup) = map { "$dir/$_" } qw(source.jsonl backup.jsonl);
+  my $fresh = _event(content => 'x' x 4_096);
+  my $old   = _event(content => 'previous backup');
+  Overnet::Relay::Store::File->new(path => $source)->store($fresh);
+  Overnet::Relay::Store::File->new(path => $backup)->store($old);
+  chmod 0640, $backup or die "Can't set backup mode: $!";
+  my $previous = _lines($backup);
+  my $script = "$FindBin::Bin/../bin/overnet-relay-backup.pl";
+  my @args   = ($^X, $script, '--source-store-file', $source, '--backup-file', $backup);
+
+  open my $limited, '-|', 'sh', '-c', 'trap "" XFSZ; ulimit -f 2 || exit 99; exec "$@" 2>&1', 'sh', @args
+    or die "Can't start limited backup: $!";
+  my $diagnostic = do { local $/ = undef; <$limited> };
+  ok !close($limited), 'copy reports a failure';
+  like $diagnostic, qr/File\ too\ large/mxs, 'a write failure interrupted the copy';
+  is _lines($backup), $previous, 'the previous backup bytes are intact';
+  is _ids(Overnet::Relay::Store::File->new(path => $backup)), [$old->id], 'the previous event is readable';
+  is [glob "$dir/.overnet-backup-*"], [], 'the failed copy leaves no temporary file';
+
+  open my $normal, '-|', @args or die "Can't start backup: $!";
+  is scalar <$normal>, "$backup\n", 'the successful command prints the backup path';
+  ok close($normal), 'a normal backup succeeds';
+  is _lines($backup), _lines($source), 'the replacement contains the complete source';
+  my $backup_mode = (stat $backup)[2] & 0777;
+  is $backup_mode, 0640, 'the replacement keeps the backup mode';
+  is _ids(Overnet::Relay::Store::File->new(path => $backup)), [$fresh->id], 'the new event is readable';
+
+  my $link = "$dir/linked.jsonl";
+  symlink $backup, $link or die "Can't set up backup symlink: $!";
+  open my $alias, '-|', 'sh', '-c', 'exec "$@" 2>&1', 'sh', $^X, $script,
+    '--source-store-file', $source, '--backup-file', $link or die "Can't start backup: $!";
+  my $link_error = do { local $/ = undef; <$alias> };
+  ok !close($alias), 'a symbolic link is not replaced or followed';
+  like $link_error, qr/regular\ file/mxs, 'the diagnostic names the expected destination type';
+  ok -l $link, 'the link stays in place';
 };
 
 done_testing;
