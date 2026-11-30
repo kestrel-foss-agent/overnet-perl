@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 use strictures 2;
 
+use English qw(-no_match_vars);
 use FindBin;
 use Getopt::Long qw(GetOptions);
 use JSON         ();
@@ -34,17 +35,30 @@ my $sync   = Overnet::Relay::Sync->new(
 );
 
 my @results;
+my $failed = 0;
 for my $peer (@{$config->{peers}}) {
-  my $result = $sync->sync_once(
-    remote_url => $peer->{remote_url},
-    local_url  => $config->{local_url},
-    filter     => $peer->{filter},
-    (
-      defined $peer->{subscription_id}
-      ? (subscription_id => $peer->{subscription_id})
-      : ()
-    ),
-  );
+  my $result;
+  my $completed = eval {
+    $result = $sync->sync_once(
+      remote_url => $peer->{remote_url},
+      local_url  => $config->{local_url},
+      filter     => $peer->{filter},
+      (
+        defined $peer->{subscription_id}
+        ? (subscription_id => $peer->{subscription_id})
+        : ()
+      ),
+    );
+    1;
+  };
+  if (!$completed) {
+    my $error = $EVAL_ERROR || 'relay sync failed';
+    chomp $error;
+    $result = {error => "$error"};
+    my $label = $peer->{name} // $peer->{remote_url};
+    warn "$label: $error\n";
+    $failed = 1;
+  }
 
   push @results,
     {
@@ -63,11 +77,14 @@ print $JSON->encode(
   }
 ) . "\n";
 
-exit 0;
+exit $failed;
 
 sub _usage {
   return <<'USAGE';
 Usage: overnet-relay-sync.pl --config sync.json
+
+Every configured peer is attempted. The JSON summary includes an error field
+for each failed peer; any peer exception makes the command exit 1.
 
 Static sync config shape:
 

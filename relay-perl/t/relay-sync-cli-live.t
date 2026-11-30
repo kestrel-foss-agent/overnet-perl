@@ -188,7 +188,8 @@ sub _create_overnet_event {
 
 ok -f $sync_script, 'relay sync CLI launcher exists';
 
-subtest 'relay sync CLI loads static config and syncs one peer into the local relay' => sub {
+sub _test_sync_cli {
+  my ($offline_first) = @_;
   my $relay_a_port = _free_port();
   my $relay_b_port = _free_port();
 
@@ -233,21 +234,41 @@ subtest 'relay sync CLI loads static config and syncs one peer into the local re
     my $config_path = File::Spec->catfile($tempdir, 'relay-sync.json');
     open my $config_fh, '>:raw', $config_path
       or die "Can't create relay sync config: $!";
+    my $offline_socket;
+    if ($offline_first) {
+      # Reserve a local port without listening, simulating a stopped peer.
+      $offline_socket = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1',
+        LocalPort => 0,
+        Proto     => 'tcp',
+      ) or die "Can't reserve a TCP port: $!";
+    }
+    my $filter = {
+      kinds => [37800],
+      '#t'  => ['chat.topic'],
+      '#o'  => ['chat.channel'],
+      '#d'  => ['irc:sync:#cli'],
+    };
     print {$config_fh} JSON::encode_json(
       {
         local_url       => "ws://127.0.0.1:$relay_b_port",
         timeout_seconds => 5,
         peers           => [
+          (
+            $offline_first
+            ? {
+              name            => 'stopped-peer',
+              remote_url      => 'ws://127.0.0.1:' . $offline_socket->sockport,
+              subscription_id => 'stopped-peer-sync',
+              filter          => $filter,
+              }
+            : ()
+          ),
           {
             name            => 'relay-a',
             remote_url      => "ws://127.0.0.1:$relay_a_port",
             subscription_id => 'relay-a-sync',
-            filter          => {
-              kinds => [37800],
-              '#t'  => ['chat.topic'],
-              '#o'  => ['chat.channel'],
-              '#d'  => ['irc:sync:#cli'],
-            },
+            filter          => $filter,
           },
         ],
       }
@@ -262,16 +283,25 @@ subtest 'relay sync CLI loads static config and syncs one peer into the local re
     close $stdout;
     close $stderr;
     waitpid($pid, 0);
-    is $? >> 8, 0, 'relay sync CLI exits successfully'
+    is $? >> 8, $offline_first ? 1 : 0, 'relay sync CLI exits nonzero only for the failed peer'
       or diag $sync_stderr;
+    if ($offline_first) {
+      like $sync_stderr, qr/^stopped-peer:/mx, 'stderr labels the failed peer';
+    }
     ok defined($sync_stdout) && length($sync_stdout), 'relay sync CLI prints JSON summary';
 
-    my $summary = JSON::decode_json($sync_stdout);
-    is $summary->{local_url},        "ws://127.0.0.1:$relay_b_port", 'summary records local relay URL';
-    is $summary->{peer_count},       1,                              'summary reports one configured peer';
-    is $summary->{results}[0]{name}, 'relay-a',                      'summary records peer name';
-    is_deeply $summary->{results}[0]{need_ids},   [$event->id], 'summary reports the missing id';
-    is_deeply $summary->{results}[0]{stored_ids}, [$event->id], 'summary reports the stored id';
+    my $summary = length($sync_stdout // q{}) ? JSON::decode_json($sync_stdout) : {};
+    is $summary->{local_url}, "ws://127.0.0.1:$relay_b_port", 'summary records local relay URL';
+    is $summary->{peer_count}, $offline_first ? 2 : 1, 'summary reports all configured peers';
+    if ($offline_first) {
+      my $failed = $summary->{results}[0] || {};
+      is $failed->{name}, 'stopped-peer', 'first result identifies the failed peer';
+      ok length($failed->{error} // q{}), 'failed result retains the error';
+    }
+    my $ready = $summary->{results}[$offline_first ? 1 : 0] || {};
+    is $ready->{name}, 'relay-a', 'summary records the healthy peer';
+    is_deeply $ready->{need_ids},   [$event->id], 'summary reports the missing id';
+    is_deeply $ready->{stored_ids}, [$event->id], 'summary reports the stored id';
 
     my @received;
     my $query_cv  = AnyEvent->condvar;
@@ -307,7 +337,7 @@ subtest 'relay sync CLI loads static config and syncs one peer into the local re
 
     my ($event_msg) = grep { $_->type eq 'EVENT' } @received;
     ok $event_msg, 'relay B returns the synced event after CLI sync';
-    is $event_msg->event->id, $event->id, 'relay B query returns the CLI-synced event id';
+    is $event_msg ? $event_msg->event->id : undef, $event->id, 'relay B query returns the CLI-synced event id';
 
     my $response = _http_request(
       port    => $relay_b_port,
@@ -326,6 +356,13 @@ subtest 'relay sync CLI loads static config and syncs one peer into the local re
   _stop_relay_process($relay_a);
   _stop_relay_process($relay_b);
   die $error if $error;
+}
+
+subtest 'relay sync CLI loads static config and syncs one peer into the local relay' => sub {
+  _test_sync_cli(0);
+};
+subtest 'relay sync CLI records a stopped first peer and still syncs a later healthy peer' => sub {
+  _test_sync_cli(1);
 };
 
 done_testing;
