@@ -1,0 +1,31 @@
+name: Relay sync stopped-peer regression
+on:
+  push:
+    branches: [kestrel/relay-sync-peer-failure-ci]
+permissions:
+  contents: read
+jobs:
+  relay-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 02c999f69798f9bac1ece55e62f21241aae30380
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@53e33bb27be492a926eee378e8a5f7ff6618b061 # v1.43.1
+        with:
+          perl-version: '5.40'
+      - name: Install declared dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --notest Test2::V0 AnyEvent::WebSocket::Client
+      - name: Verify the exact sync candidate and run the focused tests
+        working-directory: relay-perl
+        run: |
+          test "$(git rev-parse HEAD)" = "02c999f69798f9bac1ece55e62f21241aae30380"
+          prove -l -v t/relay-sync-cli-live.t t/bin-syntax.t
