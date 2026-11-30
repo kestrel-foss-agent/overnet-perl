@@ -20,6 +20,7 @@ WriteMakefile(
   },
   PREREQ_PM => {
     'AnyEvent'       => 0,
+    'HTTP::Message'  => 0,
     'JSON'           => 0,
     'Moo'            => 0,
     'Net::Nostr'     => 0,
