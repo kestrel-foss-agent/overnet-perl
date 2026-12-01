@@ -17,6 +17,7 @@ deploy/podman/CVE-2026-11625-r1.patch
 deploy/podman/cpan-audit-exclusions.txt
 deploy/podman/entrypoint.pl
 deploy/podman/generate-perl-sbom.pl
+deploy/podman/io-socket-ssl-backport.sh
 deploy/podman/README.md
 deploy/podman/overnet-authority-relay.container
 deploy/podman/overnet-authority-relay.volume

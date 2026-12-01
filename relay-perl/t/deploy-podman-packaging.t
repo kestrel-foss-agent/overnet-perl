@@ -52,6 +52,8 @@ for my $ignore_file ($dockerignore, $containerignore) {
     "$ignore_file excludes deployment metadata from early COPY layers";
   like $ignore_text, qr{^!relay-perl/deploy/podman/entrypoint\.pl$}mx,
     "$ignore_file retains the runtime role entrypoint";
+  like $ignore_text, qr{^!relay-perl/deploy/podman/io-socket-ssl-backport[.]sh$}mx,
+    "$ignore_file retains the TLS backport helper in the container build";
   like $ignore_text, qr{^relay-perl/t/registry-publication\.t$}mx,
     "$ignore_file excludes CI-only registry publication tests";
   like $ignore_text, qr{^relay-perl/t/sbom-validation\.t$}mx,
@@ -305,6 +307,13 @@ like $containerfile_text,
 like $containerfile_text, qr{verify-bytes-random-secure-fork\.pl}mx,
   'build functionally verifies the fork-safety patch';
 like $containerfile_text,
+  # This is the container's staging path, not a developer-local include path.
+  qr{io-socket-ssl-backport[.]sh\s+install\s+/runtime-local[/]lib/perl5}mx,
+  'builder installs the verified TLS dependency backport into the runtime tree';
+like $containerfile_text,
+  qr{io-socket-ssl-backport[.]sh\s+verify\s+\x{5c}\s+/runtime-root/opt/overnet/perl5/lib/perl5\s+\x{5c}\s+&&\s+PERL5LIB=/audit-local}mx,
+  'assembled runtime TLS module is verified before the audit uses its exclusions';
+like $containerfile_text,
   qr{generate-perl-sbom\.pl.*--root\s+/runtime-root/opt/overnet/perl5.*--local-metadata\s+/build/core-perl/MYMETA\.json=Overnet.*--local-metadata\s+/build/relay-perl/MYMETA\.json=Overnet::Relay}msx,
   'build inventories CPAN and both local Overnet distributions';
 like $containerfile_text, qr{--local-metadata\s+/build/Net-Nostr-Core-MYMETA[.]json=Net::Nostr::Core}mx,
@@ -488,7 +497,7 @@ my @cpan_audit_exclusions = grep { length }
   map { s/\s*\#.*\z//mxs; s/\A\s+|\s+\z//gmxs; $_ }
   split /\n/, $cpan_audit_exclusions_text;
 is \@cpan_audit_exclusions,
-  [qw(CVE-2026-11625 CVE-2026-8647 CVE-2024-58134 CVE-2024-58135)],
+  [qw(CVE-2026-11625 CVE-2026-8647 CVE-2024-58134 CVE-2024-58135 CVE-2026-129891 CVE-2026-129892)],
   'cpan-audit exclusions are limited to reviewed individual CVEs';
 unlike $cpan_audit_exclusions_text, qr{CPANSA-}mx,
   'cpan-audit exclusions do not suppress whole advisories';
