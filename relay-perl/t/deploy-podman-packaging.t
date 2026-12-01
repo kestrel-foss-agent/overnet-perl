@@ -52,6 +52,8 @@ for my $ignore_file ($dockerignore, $containerignore) {
     "$ignore_file excludes deployment metadata from early COPY layers";
   like $ignore_text, qr{^!relay-perl/deploy/podman/entrypoint\.pl$}mx,
     "$ignore_file retains the runtime role entrypoint";
+  like $ignore_text, qr{^!relay-perl/deploy/podman/io-socket-ssl-backport[.]sh$}mx,
+    "$ignore_file retains the TLS backport helper in the container build";
   like $ignore_text, qr{^relay-perl/t/registry-publication\.t$}mx,
     "$ignore_file excludes CI-only registry publication tests";
   like $ignore_text, qr{^relay-perl/t/sbom-validation\.t$}mx,
