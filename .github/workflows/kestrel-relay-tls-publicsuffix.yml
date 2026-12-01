@@ -15,11 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 254c303209e0454d53fda1b3c2e8493423e00c01
+          ref: bf0f238e9ca1cc32ed7638a0c03eb940af2ef005
           persist-credentials: false
 
       - name: Verify exact product commit
-        run: test "$(git rev-parse HEAD)" = 254c303209e0454d53fda1b3c2e8493423e00c01
+        run: test "$(git rev-parse HEAD)" = bf0f238e9ca1cc32ed7638a0c03eb940af2ef005
 
       - name: Ensure the Podman Quadlet generator is installed
         run: |
