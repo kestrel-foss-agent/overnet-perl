@@ -14,3 +14,10 @@ CVE-2026-8647
 # code path described by these advisories is reachable.
 CVE-2024-58134
 CVE-2024-58135
+
+# IO::Socket::SSL 2.099 uses the exact upstream PublicSuffix.pm from commit
+# 6e756466cd7005bcdb2e0e18eb140f33a2355c78. The image build verifies its
+# SHA-256 in the assembled runtime immediately before this version-based
+# audit. Remove both exclusions and the backport once CPAN ships the fix.
+CVE-2026-129891
+CVE-2026-129892

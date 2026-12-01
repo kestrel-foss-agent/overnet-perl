@@ -157,6 +157,14 @@ their RPM provenance. The small CVE-specific exception list is reviewed in
 are not reachable in this service. The audit program and database are not
 copied into the runtime image.
 
+The image uses IO::Socket::SSL 2.099 with the upstream
+[PublicSuffix.pm backport](https://github.com/noxxi/p5-io-socket-ssl/commit/6e756466cd7005bcdb2e0e18eb140f33a2355c78)
+for CVE-2026-129891 and CVE-2026-129892. The build checks the downloaded module
+and the assembled runtime against its pinned SHA-256 before using the two
+version-based audit exceptions. The SBOM continues to identify the underlying
+CPAN release as 2.099. When CPAN ships a fixed release, remove the backport and
+both exceptions together, then rebuild and run the audit and both smoke tests.
+
 Production builds never use `latest` for their base. Fedora major-version
 updates land through reviewed pull requests and must pass the same image,
 runtime, and Quadlet checks as application changes. The Quadlet health checks
