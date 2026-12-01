@@ -307,7 +307,8 @@ like $containerfile_text,
 like $containerfile_text, qr{verify-bytes-random-secure-fork\.pl}mx,
   'build functionally verifies the fork-safety patch';
 like $containerfile_text,
-  qr{io-socket-ssl-backport[.]sh\s+install\s+/runtime-local/lib/perl5}mx,
+  # This is the container's staging path, not a developer-local include path.
+  qr{io-socket-ssl-backport[.]sh\s+install\s+/runtime-local[/]lib/perl5}mx,
   'builder installs the verified TLS dependency backport into the runtime tree';
 like $containerfile_text,
   qr{io-socket-ssl-backport[.]sh\s+verify\s+\x{5c}\s+/runtime-root/opt/overnet/perl5/lib/perl5\s+\x{5c}\s+&&\s+PERL5LIB=/audit-local}mx,
