@@ -296,15 +296,15 @@ sub _handle_nip11_or_ws {
 
 sub _accepts_relay_info {
   my ($request) = @_;
-  my ($headers) = split /\r\n\r\n/mx, $request, 2;
+  my ($headers) = split /\r\n\r\n/mxs, $request, 2;
   return 0 if !defined $headers;
-  my @values = $headers =~ /(?:\A|\r\n)Accept:[\x20\t]*([^\r\n]*)/imx;
+  my @values = $headers =~ /(?:\A|\r\n)Accept:[\x20\t]*([^\r\n]*)/imxs;
   for my $range (split_header_words(@values)) {
     my ($media_type, undef, %parameters) = @{$range};
-    next if $media_type ne 'application/nostr+json';
+    next     if $media_type ne 'application/nostr+json';
     return 1 if !exists $parameters{q};
     my $weight = $parameters{q};
-    return 1 if defined $weight && $weight =~ /\A(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)\z/mx && $weight > 0;
+    return 1 if defined $weight && $weight =~ /\A(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)\z/mxs && $weight > 0;
   }
   return 0;
 }
