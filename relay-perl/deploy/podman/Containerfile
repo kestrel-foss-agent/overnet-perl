@@ -82,6 +82,7 @@ RUN sh /build/core-perl/maint/install-net-nostr.sh \
       < /build/relay-perl/deploy/podman/CVE-2026-11625-r1.patch \
   && PERL5LIB=/runtime-local/lib/perl5 \
       perl /build/relay-perl/deploy/podman/verify-bytes-random-secure-fork.pl \
+  && sh /build/relay-perl/deploy/podman/io-socket-ssl-backport.sh install /runtime-local/lib/perl5 \
   && cpanm --notest --local-lib-contained /audit-local CPAN::Audit CPANSA::DB \
   && rm -rf \
       /runtime-local/bin \
@@ -166,6 +167,8 @@ RUN install -d -m 0755 \
       --local-metadata /build/relay-perl/MYMETA.json=Overnet::Relay \
       --local-metadata /build/Net-Nostr-Core-MYMETA.json=Net::Nostr::Core \
       --output /runtime-root/usr/share/overnet/sbom/perl-distributions.spdx.json \
+  && sh /build/relay-perl/deploy/podman/io-socket-ssl-backport.sh verify \
+      /runtime-root/opt/overnet/perl5/lib/perl5 \
   && PERL5LIB=/audit-local/lib/perl5 \
       /audit-local/bin/cpan-audit \
       --fresh \
