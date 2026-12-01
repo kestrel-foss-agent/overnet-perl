@@ -305,6 +305,12 @@ like $containerfile_text,
 like $containerfile_text, qr{verify-bytes-random-secure-fork\.pl}mx,
   'build functionally verifies the fork-safety patch';
 like $containerfile_text,
+  qr{io-socket-ssl-backport[.]sh\s+install\s+/runtime-local/lib/perl5}mx,
+  'builder installs the verified TLS dependency backport into the runtime tree';
+like $containerfile_text,
+  qr{io-socket-ssl-backport[.]sh\s+verify\s+\x{5c}\s+/runtime-root/opt/overnet/perl5/lib/perl5\s+\x{5c}\s+&&\s+PERL5LIB=/audit-local}mx,
+  'assembled runtime TLS module is verified before the audit uses its exclusions';
+like $containerfile_text,
   qr{generate-perl-sbom\.pl.*--root\s+/runtime-root/opt/overnet/perl5.*--local-metadata\s+/build/core-perl/MYMETA\.json=Overnet.*--local-metadata\s+/build/relay-perl/MYMETA\.json=Overnet::Relay}msx,
   'build inventories CPAN and both local Overnet distributions';
 like $containerfile_text, qr{--local-metadata\s+/build/Net-Nostr-Core-MYMETA[.]json=Net::Nostr::Core}mx,
@@ -488,7 +494,7 @@ my @cpan_audit_exclusions = grep { length }
   map { s/\s*\#.*\z//mxs; s/\A\s+|\s+\z//gmxs; $_ }
   split /\n/, $cpan_audit_exclusions_text;
 is \@cpan_audit_exclusions,
-  [qw(CVE-2026-11625 CVE-2026-8647 CVE-2024-58134 CVE-2024-58135)],
+  [qw(CVE-2026-11625 CVE-2026-8647 CVE-2024-58134 CVE-2024-58135 CVE-2026-129891 CVE-2026-129892)],
   'cpan-audit exclusions are limited to reviewed individual CVEs';
 unlike $cpan_audit_exclusions_text, qr{CPANSA-}mx,
   'cpan-audit exclusions do not suppress whole advisories';
