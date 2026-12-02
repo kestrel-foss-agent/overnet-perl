@@ -170,7 +170,7 @@ is scalar(() = $workflow_text =~ m{config:\s+relay-perl/deploy/podman/syft\.yaml
   'both workflow paths enable the embedded SBOM cataloger';
 for my $required_purl (
   'pkg:cpan/Moo@',
-  'pkg:generic/Net-Nostr-Core@',
+  'pkg:cpan/Net-Nostr-Core@',
   'pkg:cpan/Net-Nostr-Client@',
   'pkg:cpan/Net-Nostr-Relay@',
   'pkg:generic/Overnet-Core@',
@@ -316,12 +316,10 @@ like $containerfile_text,
 like $containerfile_text,
   qr{generate-perl-sbom\.pl.*--root\s+/runtime-root/opt/overnet/perl5.*--local-metadata\s+/build/core-perl/MYMETA\.json=Overnet.*--local-metadata\s+/build/relay-perl/MYMETA\.json=Overnet::Relay}msx,
   'build inventories CPAN and both local Overnet distributions';
-like $containerfile_text, qr{--local-metadata\s+/build/Net-Nostr-Core-MYMETA[.]json=Net::Nostr::Core}mx,
-  'build inventories the pinned Nostr source installation';
 like $containerfile_text, qr{\bgit-core\b}mx,
   'builder includes git for dependency conformance tests';
 like $containerfile_text, qr{sh\s+/build/core-perl/maint/install-net-nostr[.]sh}mx,
-  'Containerfile pre-installs the pinned Net::Nostr distributions and Schnorr prerequisite';
+  'Containerfile installs the Net::Nostr distributions';
 like $containerfile_text, qr{\bgmp-devel\b}mx,
   'builder installs gmp-devel for Math::GMPz';
 like $containerfile_text, qr{dnf5\s+--installroot=/runtime-root}mx,
