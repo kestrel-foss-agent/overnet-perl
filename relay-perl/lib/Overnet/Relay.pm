@@ -4,10 +4,11 @@ use strictures 2;
 use Moo;
 
 use AnyEvent;
-use Carp    qw(croak);
-use English qw(-no_match_vars);
-use JSON    ();
-use Encode  qw(decode FB_CROAK LEAVE_SRC);
+use Carp                qw(croak);
+use English             qw(-no_match_vars);
+use HTTP::Headers::Util qw(split_header_words);
+use JSON                ();
+use Encode              qw(decode FB_CROAK LEAVE_SRC);
 use Overnet::Relay::Store;
 use Overnet::Relay::Connection;
 use Socket      qw(MSG_PEEK);
@@ -238,16 +239,14 @@ sub _handle_nip11_or_ws {
       return;
     }
 
-    if ( $peek =~ /Accept:\s*application\/nostr\+json/imxs
-      && $peek !~ /Upgrade:\s*websocket/imxs) {
+    my $is_websocket = $peek =~ /Upgrade:\s*websocket/imxs;
+    if (!$is_websocket && _accepts_relay_info($peek)) {
       sysread($fh, my $discard, 8_192);
       $self->_finish_http_request($fh, $peer_host, $self->relay_info->to_http_response);
       return;
     }
 
-    if ( defined $method
-      && $peek !~ /Upgrade:\s*websocket/imxs
-      && $peek !~ /Accept:\s*application\/nostr\+json/imxs) {
+    if (defined $method && !$is_websocket) {
       sysread($fh, my $discard, 8_192);
       $self->_finish_http_request(
         $fh,
@@ -293,6 +292,21 @@ sub _handle_nip11_or_ws {
 
   $self->_nip11_watchers->{$fileno} = [$w, $timer];
   return;
+}
+
+sub _accepts_relay_info {
+  my ($request) = @_;
+  my ($headers) = split /\r\n\r\n/mxs, $request, 2;
+  return 0 if !defined $headers;
+  my @values = $headers =~ /(?:\A|\r\n)Accept:[\x20\t]*([^\r\n]*)/imxs;
+  for my $range (split_header_words(@values)) {
+    my ($media_type, undef, %parameters) = @{$range};
+    next     if $media_type ne 'application/nostr+json';
+    return 1 if !exists $parameters{q};
+    my $weight = $parameters{q};
+    return 1 if defined $weight && $weight =~ /\A(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)\z/mxs && $weight > 0;
+  }
+  return 0;
 }
 
 sub _finish_http_request {

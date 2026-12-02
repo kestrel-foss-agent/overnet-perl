@@ -158,6 +158,30 @@ subtest 'NIP-11 requests receive the relay information document' => sub {
   is $JSON->decode($body)->{name}, 'Overnet HTTP Live Relay', 'information document is served';
 };
 
+subtest 'NIP-11 media type can appear anywhere in the Accept list' => sub {
+  for my $accept (
+    'application/nostr+json;q=1, application/json;q=0.5',
+    'application/json;q=0.5, application/nostr+json;q=1',
+  ) {
+    my $response = _raw_exchange(send => _http_request_text(
+      method  => 'GET',
+      path    => '/',
+      headers => ["Accept: $accept"],
+    ));
+    like $response, qr/\AHTTP\/1\.1\ 200\ /mx, "metadata is available for $accept";
+    like $response, qr/Content-Type:\ application\/nostr[+]json/mx, 'the response has the NIP-11 type';
+  }
+
+  for my $accept ('application/json', 'application/nostr+json;q=0, application/json') {
+    my $response = _raw_exchange(send => _http_request_text(
+      method  => 'GET',
+      path    => '/',
+      headers => ["Accept: $accept"],
+    ));
+    like $response, qr/\AHTTP\/1\.1\ 404\ /mx, "metadata is not selected for $accept";
+  }
+};
+
 subtest 'unknown HTTP endpoints return 404' => sub {
   my $response = _raw_exchange(send => _http_request_text(method => 'GET', path => '/nope'));
   like $response, qr/\AHTTP\/1\.1\ 404\ /mx, 'unknown endpoint returns 404';
