@@ -44,8 +44,6 @@ WORKDIR /build
 COPY core-perl core-perl
 COPY relay-perl relay-perl
 
-# Crypt::PK::ECC::Schnorr is not indexed under its module name. Dependency
-# tests are intentionally enabled for it and for every normal prerequisite.
 RUN sh /build/core-perl/maint/install-net-nostr.sh \
   && cpanm --installdeps /build/core-perl \
   && cd /build/core-perl \
@@ -57,8 +55,7 @@ RUN sh /build/core-perl/maint/install-net-nostr.sh \
   && perl Makefile.PL \
   && make test \
   && make pure_install \
-  && OVERNET_NOSTR_METADATA_FILE=/build/Net-Nostr-Core-MYMETA.json \
-      sh /build/core-perl/maint/install-net-nostr.sh \
+  && sh /build/core-perl/maint/install-net-nostr.sh \
       --notest --local-lib-contained /runtime-local \
   && cpanm --notest --local-lib-contained /runtime-local \
       --installdeps /build/core-perl \
@@ -165,7 +162,6 @@ RUN install -d -m 0755 \
       --root /runtime-root/opt/overnet/perl5 \
       --local-metadata /build/core-perl/MYMETA.json=Overnet \
       --local-metadata /build/relay-perl/MYMETA.json=Overnet::Relay \
-      --local-metadata /build/Net-Nostr-Core-MYMETA.json=Net::Nostr::Core \
       --output /runtime-root/usr/share/overnet/sbom/perl-distributions.spdx.json \
   && sh /build/relay-perl/deploy/podman/io-socket-ssl-backport.sh verify \
       /runtime-root/opt/overnet/perl5/lib/perl5 \
