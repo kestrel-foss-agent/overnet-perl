@@ -22,11 +22,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 35378ab9ee33b3efc4306aaf9de883777ad823f7
+          ref: 8330488661abe39b0d430bba9d428b849d4d2999
           persist-credentials: false
 
       - name: Verify exact product revision
-        run: test "$(git rev-parse HEAD)" = 35378ab9ee33b3efc4306aaf9de883777ad823f7
+        run: test "$(git rev-parse HEAD)" = 8330488661abe39b0d430bba9d428b849d4d2999
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,11 +73,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 35378ab9ee33b3efc4306aaf9de883777ad823f7
+          ref: 8330488661abe39b0d430bba9d428b849d4d2999
           persist-credentials: false
 
       - name: Verify exact product revision
-        run: test "$(git rev-parse HEAD)" = 35378ab9ee33b3efc4306aaf9de883777ad823f7
+        run: test "$(git rev-parse HEAD)" = 8330488661abe39b0d430bba9d428b849d4d2999
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,3 +111,24 @@ jobs:
         env:
           OVERNET_COVERAGE: '1'
         run: prove -l -v xt/author/devel-cover.t
+
+  handoff:
+    name: Runtime handoff regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8330488661abe39b0d430bba9d428b849d4d2999
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7
+        with:
+          perl-version: '5.40'
+      - name: Verify exact revision and run the standalone handoff suite
+        working-directory: core-perl
+        run: |
+          test "$(git rev-parse HEAD)" = 8330488661abe39b0d430bba9d428b849d4d2999
+          cpanm --local-lib ~/perl5 --notest strictures Moo Test2::V0
+          prove -l t/makemaker-metadata.t t/program-live-handoff.t t/program-live-handoff-socket.t
