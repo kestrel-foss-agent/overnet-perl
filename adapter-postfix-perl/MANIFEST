@@ -1,0 +1,9 @@
+LICENSE
+Makefile.PL
+MANIFEST
+README.md
+lib/Overnet/Adapter/Postfix.pm
+share/overnet_postfix_intake.py
+share/requirements.txt
+t/pipe-contract.t
+t/test-intake.py
