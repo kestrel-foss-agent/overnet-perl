@@ -7,6 +7,7 @@ buildable and releasable Perl distribution:
 - `core-perl/` - shared validation, authority, and program runtime libraries
 - `relay-perl/` - relay, synchronization, deployment, and recovery tooling
 - `adapter-irc-perl/` - IRC protocol adapter
+- `adapter-postfix-perl/` - standalone inbound Postfix adapter
 - `overnet-perl-style/` - shared Perl::Critic policy distribution and tooling
 
 The scalable system-test harness and deployable IRC service remain in the
