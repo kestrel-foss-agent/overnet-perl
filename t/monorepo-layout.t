@@ -12,6 +12,7 @@ my @components = qw(
   core-perl
   relay-perl
   adapter-irc-perl
+  adapter-postfix-perl
   overnet-perl-style
 );
 
@@ -27,6 +28,7 @@ for my $component (@components) {
 for my $workflow (qw(
   adapter-irc-mutation.yml
   adapter-irc-test.yml
+  adapter-postfix-test.yml
   core-mutation.yml
   core-test.yml
   monorepo-test.yml
@@ -43,6 +45,7 @@ for my $workflow (qw(
 for my $workflow (qw(
   adapter-irc-mutation.yml
   adapter-irc-test.yml
+  adapter-postfix-test.yml
   core-mutation.yml
   core-test.yml
   relay-mutation.yml
