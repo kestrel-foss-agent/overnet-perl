@@ -1,0 +1,40 @@
+name: Postfix adapter tests
+
+on:
+  push:
+    paths:
+      - 'adapter-postfix-perl/**'
+      - '.github/workflows/adapter-postfix-test.yml'
+  pull_request:
+    paths:
+      - 'adapter-postfix-perl/**'
+      - '.github/workflows/adapter-postfix-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7
+        with:
+          perl-version: '5.40'
+      - name: Test Perl and source distribution without the mail server
+        working-directory: adapter-postfix-perl
+        run: |
+          perl Makefile.PL
+          make test
+          make disttest
+      - name: Install pinned libmilter binding
+        working-directory: adapter-postfix-perl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmilter-dev python3-dev python3-venv
+          python3 -m venv "$RUNNER_TEMP/postfix-test"
+          "$RUNNER_TEMP/postfix-test/bin/pip" install --require-hashes -r share/requirements.txt
+      - name: Test tokens, retry and real libmilter callbacks
+        working-directory: adapter-postfix-perl
+        run: '"$RUNNER_TEMP/postfix-test/bin/python" -B t/test-intake.py'
