@@ -34,6 +34,7 @@ lib/Overnet/Program/AdapterRegistry.pm
 lib/Overnet/Program/AdapterSession.pm
 lib/Overnet/Program/Host.pm
 lib/Overnet/Program/Instance.pm
+lib/Overnet/Program/LiveHandoff.pm
 lib/Overnet/Program/Permissions.pm
 lib/Overnet/Program/Protocol.pm
 lib/Overnet/Program/Runtime.pm
@@ -136,6 +137,9 @@ t/program-fixtures/host-version-mismatch-program.pl
 t/program-host.t
 t/program-permissions.t
 t/program-instance.t
+t/program-live-handoff-socket.t
+t/program-live-handoff.t
+t/program-fixtures/handoff-worker.pl
 t/program-protocol.t
 t/program-runtime-adapters.t
 t/program-runtime-config.t
