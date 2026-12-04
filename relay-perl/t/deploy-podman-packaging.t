@@ -3,6 +3,7 @@ use strictures 2;
 use File::Spec;
 use FindBin;
 use Test2::V0;
+use version ();
 
 sub _slurp {
   my ($path) = @_;
@@ -11,6 +12,38 @@ sub _slurp {
   local $/ = undef;
   return <$fh>;
 }
+
+# The full SHA keeps the workflow immutable. The version comment records
+# its release for compatibility checks; it is not proof of SHA provenance.
+sub _action_meets_minimum {
+  my ($uses, $minimum) = @_;
+  return 0 if $uses !~ m{\A[0-9a-f]{40}[\t ]+\#[\t ]+(v[0-9]+[.][0-9]+[.][0-9]+)[\t ]*\z}x;
+  return version->parse($1) >= version->parse($minimum);
+}
+
+sub _check_action {
+  my ($workflow, $action, $minimum, $expected, $what) = @_;
+  my @uses = $workflow =~ m{^[\t ]*uses:[\t ]+\Q$action\E\@([^\r\n]+)$}gmx;
+  subtest $what => sub {
+    is scalar(@uses), $expected, 'expected number of references';
+    for my $uses (@uses) {
+      ok _action_meets_minimum($uses, $minimum), "full SHA and documented stable release >= $minimum"
+        or diag "Found: $action\@$uses";
+    }
+  };
+}
+
+subtest 'action pin compatibility' => sub {
+  my $sha = 'a' x 40;
+  ok _action_meets_minimum("$sha # v7.0.1", 'v7.0.1'), 'accepts the minimum';
+  ok _action_meets_minimum("$sha # v7.0.2", 'v7.0.1'), 'accepts a newer patch';
+  ok _action_meets_minimum("$sha # v7.10.0", 'v7.9.0'), 'compares minor versions numerically';
+  ok _action_meets_minimum("$sha # v8.0.0", 'v7.0.1'), 'accepts a newer major';
+  ok !_action_meets_minimum("$sha # v7.0.0", 'v7.0.1'), 'rejects a release below the minimum';
+  ok !_action_meets_minimum("$sha # v7.0.1-rc.1", 'v7.0.1'), 'rejects a prerelease comment';
+  ok !_action_meets_minimum('v7.0.2 # v7.0.2', 'v7.0.1'), 'rejects a mutable tag';
+  ok !_action_meets_minimum("$sha # latest", 'v7.0.1'), 'rejects an unknown release';
+};
 
 my $code_root   = File::Spec->catdir($FindBin::Bin, '..');
 my $podman_dir  = File::Spec->catdir($code_root, 'deploy', 'podman');
@@ -155,8 +188,7 @@ like $workflow_text, qr{GITHUB_STEP_SUMMARY}mx,
   'workflow reports the immutable published image reference';
 like $workflow_text, qr{podman\s+logout\b[^\n]*\bquay\.io}mx,
   'workflow removes registry credentials after publishing';
-is scalar(() = $workflow_text =~ m{uses:\s+anchore/sbom-action\@[0-9a-f]{40}\s+\#\s+v0\.24\.0}gmx),
-  2, 'both workflow paths generate SBOMs with the pinned Syft action';
+_check_action($workflow_text, 'anchore/sbom-action', 'v0.24.0', 2, 'both SBOM paths use compatible pinned Syft');
 like $workflow_text, qr{podman\s+save\s+--format\s+oci-archive}mx,
   'non-publishing builds scan an OCI archive of the tested local image';
 like $workflow_text, qr{image:\s+oci-archive:}mx,
@@ -183,17 +215,12 @@ is scalar(() = $workflow_text =~ m{validate-sbom\.pl\s+[^\n]*\.spdx\.json}gmx), 
   'both generators and the attestation job validate SPDX documents';
 is scalar(() = $workflow_text =~ m{upload-artifact:\s+false\s*$}gmx), 2,
   'the third-party generator cannot upload unvalidated artifacts';
-is scalar(() = $workflow_text =~ m{uses:\s+actions/upload-artifact\@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\s+\#\s+v7\.0\.1}gmx),
-  2, 'both validated SBOMs use the pinned first-party artifact uploader';
-like $workflow_text,
-  qr{uses:\s+actions/download-artifact\@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c\s+\#\s+v8\.0\.1}mx,
-  'attestation uses the pinned first-party artifact downloader';
+_check_action($workflow_text, 'actions/upload-artifact', 'v7.0.1', 2, 'both SBOM paths use compatible pinned upload');
+_check_action($workflow_text, 'actions/download-artifact', 'v8.0.1', 1, 'attestation uses compatible pinned download');
 like $workflow_text,
   qr{permissions:\s+.*?id-token:\s+write\s+.*?attestations:\s+write\s+.*?artifact-metadata:\s+write}msx,
   'publishing job grants the permissions required for signed SBOM metadata';
-like $workflow_text,
-  qr{uses:\s+actions/attest\@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6\s+\#\s+v4\.2\.0}mx,
-  'workflow uses the pinned current GitHub attestation action';
+_check_action($workflow_text, 'actions/attest', 'v4.2.0', 1, 'attestation uses a compatible pinned action');
 like $workflow_text, qr{subject-name:\s+quay\.io/overnet/relay\s*$}mx,
   'SBOM attestation subject is the untagged fully-qualified image name';
 like $workflow_text,
