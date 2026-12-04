@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,12 +36,41 @@ static void close_fd(int *fd)
     }
 }
 
+static int lower_limit(int resource, rlim_t ceiling)
+{
+    struct rlimit current;
+    if (getrlimit(resource, &current) < 0)
+        return -1;
+    if (current.rlim_cur == RLIM_INFINITY || current.rlim_cur > ceiling)
+        current.rlim_cur = ceiling;
+    if (current.rlim_max == RLIM_INFINITY || current.rlim_max > ceiling)
+        current.rlim_max = ceiling;
+    return setrlimit(resource, &current);
+}
+
+/* The synchronous IMAP caller owns the helper's wait status. Merely observe
+ * exit here: reaping the group leader before signalling its group would free
+ * its numeric ID for reuse. */
+static int observe_helper(pid_t pid, siginfo_t *info)
+{
+    int ret;
+    do {
+        info->si_pid = 0;
+        ret = waitid(P_PID, pid, info, WEXITED | WNOHANG | WNOWAIT);
+    } while (ret < 0 && errno == EINTR);
+    return ret;
+}
+
 int overnet_bridge_request(const char *helper, const char *config,
                           const char *request, size_t limit,
                           unsigned char **response, size_t *length)
 {
     int in[2] = {-1, -1}, out[2] = {-1, -1};
     int status = 0, result = -1;
+    struct sigaction child_action;
+    siginfo_t child_info;
+    sigset_t child_mask, saved_mask;
+    bool child_signal_blocked = false;
     pid_t pid = -1;
     unsigned char *buffer = NULL;
     size_t used = 0, sent = 0, request_len;
@@ -67,20 +97,30 @@ int overnet_bridge_request(const char *helper, const char *config,
     }
     if (pipe2(in, O_CLOEXEC) < 0 || pipe2(out, O_CLOEXEC) < 0)
         goto done;
+    /* This synchronization runs in Dovecot's single-threaded IMAP loop.
+     * Block handler-based reaping while we own the child. Auto-reap
+     * dispositions still must be refused while the signal is blocked. */
+    if (sigemptyset(&child_mask) < 0 || sigaddset(&child_mask, SIGCHLD) < 0 ||
+        sigprocmask(SIG_BLOCK, &child_mask, &saved_mask) < 0)
+        goto done;
+    child_signal_blocked = true;
+    if (sigaction(SIGCHLD, NULL, &child_action) < 0 ||
+        child_action.sa_handler == SIG_IGN || (child_action.sa_flags & SA_NOCLDWAIT))
+        goto done;
     pid = fork();
     if (pid < 0)
         goto done;
     if (pid == 0) {
-        struct rlimit memory = {256U * 1024U * 1024U, 256U * 1024U * 1024U};
-        struct rlimit cpu = {8, 8}, core = {0, 0};
         char *const argv[] = {(char *)helper, (char *)config, NULL};
         char *const env[] = {"PATH=/usr/bin:/bin", perl_env, NULL};
         int nullfd;
-        if (setpgid(0, 0) < 0 || setrlimit(RLIMIT_AS, &memory) < 0 ||
-            setrlimit(RLIMIT_CPU, &cpu) < 0 || setrlimit(RLIMIT_CORE, &core) < 0)
+        if (setpgid(0, 0) < 0 || lower_limit(RLIMIT_AS, 256U * 1024U * 1024U) < 0 ||
+            lower_limit(RLIMIT_CPU, 8) < 0 || lower_limit(RLIMIT_CORE, 0) < 0)
             _exit(126);
         signal(SIGPIPE, SIG_DFL);
         signal(SIGCHLD, SIG_DFL);
+        if (sigprocmask(SIG_SETMASK, &saved_mask, NULL) < 0)
+            _exit(126);
         nullfd = open("/dev/null", O_WRONLY);
         if (nullfd < 0 || dup2(in[0], STDIN_FILENO) < 0 ||
             dup2(out[1], STDOUT_FILENO) < 0 || dup2(nullfd, STDERR_FILENO) < 0)
@@ -102,7 +142,6 @@ int overnet_bridge_request(const char *helper, const char *config,
     while (!exited || !eof) {
         struct pollfd fds[2] = {{out[0], POLLIN, 0}, {in[1], POLLOUT, 0}};
         int left, ready;
-        pid_t waited;
         now = monotonic_ms();
         if (now < 0 || now >= deadline)
             goto done;
@@ -146,31 +185,41 @@ int overnet_bridge_request(const char *helper, const char *config,
                 goto done;
         }
         if (!exited) {
-            waited = waitpid(pid, &status, WNOHANG);
-            if (waited == pid)
-                exited = 1;
-            else if (waited < 0 && errno != EINTR)
+            if (observe_helper(pid, &child_info) < 0)
                 goto done;
+            exited = child_info.si_pid == pid;
         }
     }
-    if (sent != request_len || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        goto done;
-    buffer[used] = 0;
-    *response = buffer;
-    *length = used;
-    buffer = NULL;
-    result = 0;
+    if (sent == request_len && child_info.si_code == CLD_EXITED && child_info.si_status == 0)
+        result = 0;
 done:
     close_fd(&in[0]); close_fd(&in[1]);
     close_fd(&out[0]); close_fd(&out[1]);
     if (pid > 0) {
-        /* Clean any same-group descendant retaining a pipe, even after the
-         * direct helper exited; the helper itself is deliberately childless. */
-        kill(-pid, SIGKILL);
-        if (!exited) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
+        pid_t waited;
+        if (!exited && observe_helper(pid, &child_info) < 0) {
+            /* No waitable child means we cannot safely use this numeric ID. */
+            result = -1;
+        } else {
+            /* Clean same-group descendants before releasing the group leader's
+             * ID. Also kill a live helper if group setup failed. */
+            (void)kill(-pid, SIGKILL);
+            if (!exited && child_info.si_pid == 0)
+                (void)kill(pid, SIGKILL);
+            do {
+                waited = waitpid(pid, &status, 0);
+            } while (waited < 0 && errno == EINTR);
+            if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                result = -1;
         }
+    }
+    if (child_signal_blocked && sigprocmask(SIG_SETMASK, &saved_mask, NULL) < 0)
+        result = -1;
+    if (result == 0) {
+        buffer[used] = 0;
+        *response = buffer;
+        *length = used;
+        buffer = NULL;
     }
     free(buffer);
     free(perl_env);

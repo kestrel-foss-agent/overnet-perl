@@ -3,7 +3,7 @@
 A standalone native read-only storage plugin for **Dovecot CE 2.4.5**
 on Linux/glibc. Dovecot owns IMAP and MIME parsing. The embedding supplies
 mailbox contents and stable identifiers through a trusted local executable.
-There is no dependency on Overnet Core, Email Server, Perl, or CPAN. Python 3
+The plugin does not depend on Overnet Core, Email Server, Perl, or CPAN. Python 3
 is used by the standalone test client and fixture only.
 
 The plugin and IPC implementation were extracted from the
@@ -30,7 +30,11 @@ This builds `build/lib20_overnet_readonly_plugin.so` and exercises it with the
 actual Dovecot IMAP executable over local pipes. The synthetic fixture checks
 UIDVALIDITY, UIDNEXT, exact message bytes, nested MIME section and partial
 literal reads, and that reads do not mark a message seen. Nothing is written
-to an operator mailbox. Real Store and authenticated client integration are
+to an operator mailbox. It also checks that ordinary SELECT and BODY[] remain
+read-only, that an IDLE client receives new-mail EXISTS before DONE, that
+Maildir-only accounts remain writable, and that a mixed namespace is refused.
+The native helper lifecycle test covers inherited limits and reaping.
+Real Store and authenticated client integration are
 separate consumer checks.
 
 ## Helper contract
@@ -48,6 +52,17 @@ receives one request on stdin and writes one response to stdout:
 - `FETCH <uid>\n` returns `DATA <length>\n` followed by exactly that many
   original message octets. The helper must exit successfully after all output;
   missing data or a nonzero exit fails the request rather than substituting mail.
+
+An Overnet account needs a dedicated private, prefixless Overnet INBOX
+namespace with no other namespaces. Mixing Overnet and Maildir in the same
+account is rejected at initialization. The plugin can be loaded for ordinary
+Maildir-only accounts without applying the Overnet command guard to them.
+
+During IDLE, the mailbox polls for new entries at Dovecot's
+`mailbox_idle_check_interval` and stops polling when IDLE ends or the mailbox
+closes. The helper cannot raise its inherited CPU or address-space limits.
+It is observed without reaping so that its private process group can be
+cleaned up before releasing the numeric process ID.
 
 The adapter exposes only INBOX, limits snapshots to 4,096 entries, limits
 original messages to 10 MiB, and has a 10-second helper deadline. The Dovecot

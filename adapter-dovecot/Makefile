@@ -7,4 +7,6 @@ all:
 	./build-plugin.sh "$(DOVECOT_PREFIX)" "$(BUILD_DIR)"
 
 check: all
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -I. bridge-io.c test/bridge-lifecycle.c -o "$(BUILD_DIR)/bridge-lifecycle"
+	timeout 20s "$(BUILD_DIR)/bridge-lifecycle"
 	timeout 60s python3 test/imap-read.py --prefix "$(DOVECOT_PREFIX)" --plugin-dir "$(BUILD_DIR)"

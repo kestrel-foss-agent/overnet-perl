@@ -5,9 +5,11 @@ import imaplib
 import os
 from pathlib import Path
 import pwd
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -60,7 +62,7 @@ class ReadOnlyAdapter(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix='overnet-dovecot-')
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = self.root = Path(tmp.name)
         for directory in ('run', 'state', 'home'):
             (root / directory).mkdir()
         message_path = root / 'original.eml'
@@ -73,7 +75,10 @@ class ReadOnlyAdapter(unittest.TestCase):
             'request = sys.stdin.buffer.read()\n'
             'out = sys.stdout.buffer\n'
             'if request == b"SNAPSHOT\\n":\n'
-            '    out.write(b"OK 73 8 1\\n7 1700000000\\n")\n'
+            '    if Path(sys.argv[1]).with_name("append").is_file():\n'
+            '        out.write(b"OK 73 9 2\\n7 1700000000\\n8 1700000001\\n")\n'
+            '    else:\n'
+            '        out.write(b"OK 73 8 1\\n7 1700000000\\n")\n'
             'elif request == b"FETCH 7\\n":\n'
             '    msg = Path(sys.argv[1]).read_bytes()\n'
             '    out.write(f"DATA {len(msg)}\\n".encode() + msg)\n'
@@ -91,10 +96,20 @@ class ReadOnlyAdapter(unittest.TestCase):
         settings += f'\ndefault_internal_user = {user}\ndefault_login_user = {user}\n'
         config = root / 'dovecot.conf'
         config.write_text(settings)
-        self.command = [str(ARGS.prefix.resolve() / 'libexec/dovecot/imap'), '-c', str(config)]
+        self.settings = settings
+        self.command = self.command_for(config)
 
-    def connect(self):
-        client = LocalIMAP(self.command)
+    def command_for(self, config):
+        return [str(ARGS.prefix.resolve() / 'libexec/dovecot/imap'), '-c', str(config)]
+
+    def maildir(self):
+        path = self.root / 'Maildir'
+        for folder in ('cur', 'new', 'tmp'):
+            (path / folder).mkdir(parents=True)
+        return path
+
+    def connect(self, command=None):
+        client = LocalIMAP(command or self.command)
 
         def cleanup():
             if client.process.poll() is None:
@@ -132,6 +147,101 @@ class ReadOnlyAdapter(unittest.TestCase):
             flags = b' '.join(item for item in self.fetch(client, 'FLAGS') if isinstance(item, bytes))
             self.assertNotIn(b'\\Seen', flags)
             self.assertEqual(client.logout()[0], 'BYE')
+
+    def run_wire(self, command, data):
+        return subprocess.run(command, input=data, capture_output=True, timeout=8,
+                              env={'PATH': '/usr/bin:/bin',
+                                   'USER': pwd.getpwuid(os.geteuid()).pw_name})
+
+    def test_selected_inbox_does_not_set_seen_and_refuses_store(self):
+        result = self.run_wire(
+            self.command, b'a SELECT INBOX\r\n'
+            b'b UID FETCH 7 (BODY[])\r\n'
+            b'c UID FETCH 7 (FLAGS)\r\n'
+            b'd UID STORE 7 +FLAGS (\\Seen)\r\n'
+            b'e CREATE new-folder\r\n'
+            b'f LOGOUT\r\n',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'a OK [READ-ONLY]', result.stdout)
+        self.assertIn(MESSAGE, result.stdout)
+        self.assertRegex(result.stdout, rb'(?m)^\* 1 FETCH \(UID 7 FLAGS \(\)\)\r?$')
+        self.assertIn(b'd NO [NOPERM]', result.stdout)
+        self.assertIn(b'e NO', result.stdout)
+        self.assertIn(b'f OK', result.stdout)
+
+    def test_maildir_only_is_writable_with_plugin_loaded(self):
+        maildir = self.maildir()
+        settings = self.settings.replace('mail_driver = overnet_readonly',
+                                         f'mail_driver = maildir\nmail_path = {maildir}')
+        settings = settings.replace('mailbox_list_layout = none', 'mailbox_list_layout = fs')
+        config = self.root / 'maildir.conf'
+        config.write_text(settings)
+        client = self.connect(self.command_for(config))
+        self.assertEqual(client.create('writable')[0], 'OK')
+        self.assertEqual(client.append('writable', None, None, MESSAGE)[0], 'OK')
+        self.assertEqual(client.select('writable'), ('OK', [b'1']))
+        self.assertEqual(client.store('1', '+FLAGS', '(\\Seen)')[0], 'OK')
+        self.assertEqual(client.logout()[0], 'BYE')
+
+    def test_mixed_overnet_and_maildir_is_rejected_before_seeing_mail(self):
+        maildir = self.maildir()
+        config = self.root / 'mixed.conf'
+        config.write_text(self.settings + f"""
+namespace legacy {{
+  type = private
+  prefix = Legacy/
+  separator = /
+  mail_driver = maildir
+  mailbox_list_layout = fs
+  mail_path = {maildir}
+}}
+""")
+        result = self.run_wire(self.command_for(config),
+                               b'a SELECT INBOX\r\nb CREATE Legacy/writable\r\nc LOGOUT\r\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'requires a dedicated private INBOX namespace', result.stderr)
+        self.assertNotIn(b'a OK', result.stdout)
+        self.assertNotIn(b'b OK', result.stdout)
+
+    def test_idle_reports_new_delivery_before_done(self):
+        config = self.root / 'idle.conf'
+        config.write_text(self.settings + '\nmailbox_idle_check_interval = 1s\n')
+        with subprocess.Popen(self.command_for(config), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              bufsize=0, env={'PATH': '/usr/bin:/bin',
+                                              'USER': pwd.getpwuid(os.geteuid()).pw_name}) as child:
+            received = bytearray()
+
+            def until(marker):
+                deadline = time.monotonic() + 8
+                while marker not in received:
+                    remaining = deadline - time.monotonic()
+                    self.assertGreater(remaining, 0, bytes(received))
+                    readable, _, _ = select.select([child.stdout], [], [], remaining)
+                    self.assertTrue(readable, bytes(received))
+                    block = os.read(child.stdout.fileno(), 4096)
+                    self.assertTrue(block, bytes(received))
+                    received.extend(block)
+                del received[:received.index(marker) + len(marker)]
+
+            try:
+                until(b'PREAUTH')
+                child.stdin.write(b'a SELECT INBOX\r\n')
+                until(b'a OK')
+                child.stdin.write(b'b IDLE\r\n')
+                until(b'+ idling\r\n')
+                (self.root / 'append').touch()
+                until(b'* 2 EXISTS\r\n')
+                child.stdin.write(b'DONE\r\n')
+                until(b'b OK')
+                child.stdin.write(b'c LOGOUT\r\n')
+                until(b'c OK')
+                self.assertEqual(child.wait(timeout=3), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=3)
 
 
 if __name__ == '__main__':

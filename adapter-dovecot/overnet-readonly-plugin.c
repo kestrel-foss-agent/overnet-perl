@@ -3,6 +3,11 @@
  * No daemon, login/authentication, listener, or durable derived mailbox. */
 #include "lib.h"
 #include "istream.h"
+#include "ioloop.h"
+#include "mail-namespace.h"
+#include "mail-storage-hooks.h"
+#include "mail-storage-settings.h"
+#include "mail-user.h"
 #include "index-mail.h"
 #include "raw-storage.h"
 #include "mailbox-list-private.h"
@@ -10,6 +15,7 @@
 #include "imap-common.h"
 #include "imap-commands.h"
 #include "bridge-io.h"
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,9 +39,45 @@ struct entry { uint32_t uid; uint64_t received_at; };
 struct readonly_box {
     union mailbox_module_context module_ctx;
     struct entry *entries;
+    struct timeout *poll_to;
     uint32_t count, uidvalidity, uidnext;
 };
 #define BOX_CONTEXT(box) MODULE_CONTEXT_REQUIRE(box, readonly_module)
+
+/* The global IMAP command hook is deliberately used only for a private,
+ * dedicated Overnet INBOX. Maildir-only sessions can load the plugin without
+ * acquiring its read-only policy. Mixing backends in an Overnet session is
+ * unsupported: commands like APPEND can target a mailbox other than SELECT. */
+static bool is_overnet_namespace(const struct mail_namespace *ns)
+{
+    return ns->storage != NULL &&
+        strcmp(ns->storage->name, readonly_storage.name) == 0;
+}
+
+static bool dedicated_overnet(const struct mail_namespace *ns)
+{
+    return ns != NULL && ns->next == NULL && ns->type == MAIL_NAMESPACE_TYPE_PRIVATE &&
+        (ns->flags & NAMESPACE_FLAG_INBOX_USER) != 0 && ns->prefix_len == 0 &&
+        is_overnet_namespace(ns);
+}
+
+static void check_namespaces(struct mail_namespace *namespaces)
+{
+    struct mail_namespace *ns;
+    if (dedicated_overnet(namespaces))
+        return;
+    for (ns = namespaces; ns != NULL; ns = ns->next) {
+        if (is_overnet_namespace(ns)) {
+            ns->user->error = p_strdup(ns->user->pool,
+                "Overnet read-only storage requires a dedicated private INBOX namespace");
+            return;
+        }
+    }
+}
+
+static const struct mail_storage_hooks readonly_hooks = {
+    .mail_namespaces_created = check_namespaces,
+};
 
 /* Strict canonical decimal framing: no signs, leading zeroes, overflow, embedded
  * NULs, trailing junk or platform-width conversions. Binary body is separate. */
@@ -217,6 +259,11 @@ static int readonly_exists(struct mailbox *box, bool auto_boxes ATTR_UNUSED,
 
 static int readonly_open(struct mailbox *box)
 {
+    if (!dedicated_overnet(box->list->ns->user->namespaces)) {
+        mail_storage_set_error(box->storage, MAIL_ERROR_NOTPOSSIBLE,
+            "Overnet read-only storage requires a dedicated private INBOX namespace");
+        return -1;
+    }
     if (strcmp(box->name, "INBOX") != 0) {
         mail_storage_set_error(box->storage, MAIL_ERROR_NOTFOUND,
                                "Only the selected local INBOX exists");
@@ -311,9 +358,40 @@ static int readonly_save_commit_pre(struct mail_save_context *ctx)
     i_free(ctx);
     return -1;
 }
+static void readonly_poll(struct mailbox *box)
+{
+    /* The IMAP IDLE callback already runs a sync. Don't fetch twice. */
+    if (box->notify_callback != NULL)
+        box->notify_callback(box, box->notify_context);
+}
+
+static void readonly_notify_changes(struct mailbox *box)
+{
+    struct readonly_box *ctx = BOX_CONTEXT(box);
+    unsigned int interval = box->storage->set->mailbox_idle_check_interval;
+
+    if (box->notify_callback == NULL) {
+        timeout_remove(&ctx->poll_to);
+        return;
+    }
+    if (ctx->poll_to != NULL)
+        return;
+    if (interval > UINT_MAX / 1000U)
+        interval = UINT_MAX / 1000U;
+    ctx->poll_to = timeout_add(interval * 1000U, readonly_poll, box);
+}
+
+static void readonly_close(struct mailbox *box)
+{
+    struct readonly_box *ctx = BOX_CONTEXT(box);
+    timeout_remove(&ctx->poll_to);
+    ctx->module_ctx.super.close(box);
+}
+
 static void readonly_free(struct mailbox *box)
 {
     struct readonly_box *ctx = BOX_CONTEXT(box);
+    timeout_remove(&ctx->poll_to);
     i_free(ctx->entries);
     ctx->module_ctx.super.free(box);
 }
@@ -335,6 +413,8 @@ static struct mailbox *readonly_box_alloc(struct mail_storage *storage,
     box->v.transaction_save_commit_pre = readonly_save_commit_pre;
     box->v.exists = readonly_exists;
     box->v.open = readonly_open;
+    box->v.close = readonly_close;
+    box->v.notify_changes = readonly_notify_changes;
     box->v.free = readonly_free;
     box->v.sync_init = readonly_sync;
     box->mail_vfuncs = &readonly_mail_vfuncs;
@@ -366,6 +446,8 @@ static void guard_command(struct client_command_context *cmd)
         "DELETEACL", NULL
     };
     unsigned int i;
+    if (!dedicated_overnet(cmd->client->user->namespaces))
+        return;
     for (i = 0; mutations[i] != NULL; i++) {
         if (strcasecmp(cmd->name, mutations[i]) == 0) {
             cmd->func = reject_mutation;
@@ -375,9 +457,9 @@ static void guard_command(struct client_command_context *cmd)
 }
 static void after_command(struct client_command_context *cmd ATTR_UNUSED) { }
 
-void overnet_readonly_plugin_init(struct module *module ATTR_UNUSED);
+void overnet_readonly_plugin_init(struct module *module);
 void overnet_readonly_plugin_deinit(void);
-void overnet_readonly_plugin_init(struct module *module ATTR_UNUSED)
+void overnet_readonly_plugin_init(struct module *module)
 {
     readonly_mail_vfuncs = raw_mail_vfuncs;
     readonly_mail_vfuncs.get_stream = readonly_stream;
@@ -391,10 +473,12 @@ void overnet_readonly_plugin_init(struct module *module ATTR_UNUSED)
     readonly_storage.v.alloc = readonly_alloc;
     readonly_storage.v.mailbox_alloc = readonly_box_alloc;
     mail_storage_class_register(&readonly_storage);
+    mail_storage_hooks_add(module, &readonly_hooks);
     command_hook_register(guard_command, after_command);
 }
 void overnet_readonly_plugin_deinit(void)
 {
     command_hook_unregister(guard_command, after_command);
+    mail_storage_hooks_remove(&readonly_hooks);
     mail_storage_class_unregister(&readonly_storage);
 }
