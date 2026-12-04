@@ -1,0 +1,29 @@
+name: Dovecot adapter tests
+
+on:
+  push:
+    paths:
+      - 'adapter-dovecot/**'
+      - '.github/workflows/adapter-dovecot-test.yml'
+  pull_request:
+    paths:
+      - 'adapter-dovecot/**'
+      - '.github/workflows/adapter-dovecot-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  local-imap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install native build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev libtool zlib1g-dev
+      - name: Build the pinned Dovecot release
+        run: JOBS=4 adapter-dovecot/bootstrap-dovecot.sh "$RUNNER_TEMP/dovecot-245"
+      - name: Verify the standalone plugin against real Dovecot
+        run: make -C adapter-dovecot check DOVECOT_PREFIX="$RUNNER_TEMP/dovecot-245/runtime"
