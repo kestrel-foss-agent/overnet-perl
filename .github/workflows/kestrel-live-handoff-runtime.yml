@@ -1,3 +1,4 @@
+# Fork-only exact runtime verification.
 name: Verify exact Overnet live handoff
 
 on:
