@@ -6,7 +6,7 @@ on the Overnet email server. Postfix still owns its queue. This is an
 experimental extraction of the existing isolated intake, not a deployment
 recipe.
 
-The bundled Python module handles local libmilter callbacks, the private
+The Perl intake uses Sendmail::PMilter to handle local Postfix callbacks, the private
 durable intake-token ledger, and validation of a one-recipient Postfix pipe
 stream. It delegates storage to an operator-configured backend program.
 Keep the token/header, CRLF, routing, and privilege constraints of the
@@ -14,8 +14,8 @@ Keep the token/header, CRLF, routing, and privilege constraints of the
 The adapter preserves its defined callback byte representation, not the
 original SMTP wire stream. No queue-ID-only delivery identity is inferred.
 
-An embedding supplies a fixed argument vector to `main(backend=...)` or
-`deliver(..., backend=...)`. The subprocess receives the trusted config
+An embedding calls `Overnet::Adapter::Postfix::Intake::main` with
+`args => \@ARGV, backend => [@command]`. The command must have a fixed argument vector. The subprocess receives the trusted config
 path and bounded JSON metadata (`source_id`, `idempotency_key`, `recipient`,
 `received_at`) as two arguments, and exact MIME bytes on stdin. It must exit
 zero and emit exactly `received\n` only after durable custody. Every other
@@ -31,16 +31,19 @@ received_at => ...}}`. The adapter checks digest and original timestamp
 before acknowledging. The callback may return a refusal or raise an exception
 to defer. The reference mail server supplies the actual Store implementation.
 
+The distribution requires Perl 5.40 or later, Sendmail::PMilter 1.28 or
+later, DBI and DBD::SQLite. It does not require Python or libmilter. The
+Milter endpoint is a local Unix socket; keep it in a restricted directory
+and expose it only to the intended Postfix service. Configure Postfix to
+defer on filter failure, as in the reference lab.
+
 Run the distribution tests on Linux:
 
 ```sh
-perl Makefile.PL && make test
-python3 -m venv /tmp/overnet-postfix-test
-/tmp/overnet-postfix-test/bin/pip install --require-hashes -r share/requirements.txt
-/tmp/overnet-postfix-test/bin/python t/test-intake.py
+cpanm --installdeps .
+perl Makefile.PL && make test && make disttest
 ```
 
-The Python tests use real SQLite and libmilter callbacks without a Postfix
-daemon. Installing pymilter requires Python headers and libmilter development
-files. The reference email server's separate real Postfix lab checks the
-full queue retry and mailbox readback.
+The distribution suite checks SQLite token custody and PMilter’s byte-level
+callback behavior. The separate reference consumer lab runs real Postfix
+queue retries and mailbox readback.

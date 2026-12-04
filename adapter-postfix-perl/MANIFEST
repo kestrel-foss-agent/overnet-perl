@@ -3,7 +3,6 @@ Makefile.PL
 MANIFEST
 README.md
 lib/Overnet/Adapter/Postfix.pm
-share/overnet_postfix_intake.py
-share/requirements.txt
+lib/Overnet/Adapter/Postfix/Intake.pm
 t/pipe-contract.t
-t/test-intake.py
+t/intake.t
