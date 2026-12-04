@@ -35,6 +35,7 @@ lib/Overnet/Program/AdapterSession.pm
 lib/Overnet/Program/Host.pm
 lib/Overnet/Program/Instance.pm
 lib/Overnet/Program/LiveHandoff.pm
+lib/Overnet/Program/LiveHandoff/StreamHost.pm
 lib/Overnet/Program/Permissions.pm
 lib/Overnet/Program/Protocol.pm
 lib/Overnet/Program/Runtime.pm

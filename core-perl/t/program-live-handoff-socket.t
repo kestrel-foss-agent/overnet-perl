@@ -1,11 +1,14 @@
 use strictures 2;
 use Test2::V0;
 
+use Errno qw(EAGAIN EINTR EINVAL EWOULDBLOCK);
 use FindBin;
 use IO::Socket::INET;
 use IO::Select;
 use POSIX qw(WNOHANG);
+use Time::HiRes ();
 use Overnet::Program::LiveHandoff;
+use Overnet::Program::LiveHandoff::StreamHost;
 
 {
   package Local::SocketWorker;
@@ -195,6 +198,172 @@ is(read_line($client), 'two:3:3', 'same socket finishes a split frame with resto
 is(read_line($fresh), 'two:4:4', 'new socket connects and sends while handoff is staged');
 ok(!IO::Select->new($client, $fresh)->can_read(0), 'no extra replies');
 $new->stop;
+
+subtest 'production stream host keeps a partially read request across worker replacement' => sub {
+  my ($client, $server) = connection($listener);
+  my $active = Local::SocketWorker->new(version => 'one');
+  $active->start;
+  # Existing fixture RPC uses the frame as its first argument. Install the
+  # thin host-facing adapter here rather than duplicating process management.
+  no warnings 'redefine';
+  my $worker_dispatch = Local::SocketWorker->can('dispatch');
+  local *Local::SocketWorker::dispatch = sub {
+    my ($worker, $id, $frame) = @_;
+    die "unexpected session id\n" if $id ne 'irc-like-session';
+    return $worker_dispatch->($worker, $frame);
+  };
+  my $host = Overnet::Program::LiveHandoff::StreamHost->new({
+    worker => $active, max_sessions => 1, max_frame_bytes => 32, max_snapshot_bytes => 128,
+  });
+  $host->attach('irc-like-session', $server);
+  send_line($client, 11);
+  is($host->serve_one('irc-like-session'), 'served', 'host writes the old worker reply');
+  is(read_line($client), 'one:11:1', 'original socket observes first worker');
+
+  my $crash = Local::SocketWorker->new(
+    version => 'crash', on_stage => sub { send_line($client, 12) },
+  );
+  $crash->start;
+  is($host->replace_worker($crash)->{status}, 'restore_failed', 'failed candidate does not take over');
+  is($host->serve_one('irc-like-session'), 'served', 'host still serves buffered client traffic');
+  is(read_line($client), 'one:12:2', 'same socket, old worker, and preserved state after failed restore');
+  $crash->stop;
+
+  is(syswrite($client, '1'), 1, 'client starts next frame on the same socket');
+  is($host->serve_one('irc-like-session', timeout_ms => 30), 'idle',
+    'host reads but does not dispatch the incomplete frame');
+  my $replacement = Local::SocketWorker->new(version => 'two');
+  $replacement->start;
+  isnt($replacement->pid, $active->pid, 'candidate has a different process');
+  is($host->replace_worker($replacement), {status => 'committed', retired => $active},
+    'healthy candidate receives and commits the old state');
+  my $first_pid = $active->pid;
+  $active->stop;
+  is(waitpid($first_pid, WNOHANG), -1, 'old worker was reaped');
+  send_line($client, '3');
+  is($host->serve_one('irc-like-session'), 'served', 'host completes frame after replacement');
+  is(read_line($client), 'two:13:3', 'same socket completes the split frame once with preserved count');
+  ok(!IO::Select->new($client)->can_read(0), 'no duplicate reply');
+
+  close $client;
+  is($host->serve_one('irc-like-session'), 'closed', 'clean client EOF releases the session');
+  $replacement->stop;
+};
+
+subtest 'stream host bounds sessions and preserves pending replies' => sub {
+  my $worker = Local::SocketWorker->new(version => 'unused');
+  like(dies { Overnet::Program::LiveHandoff::StreamHost->new('invalid') }, qr/constructor arguments/,
+    'rejects malformed constructor arguments');
+  like(dies { Overnet::Program::LiveHandoff::StreamHost->new(worker => $worker, max_sessions => 0) },
+    qr/invalid session count/, 'rejects nonpositive limits');
+  my $host = Overnet::Program::LiveHandoff::StreamHost->new(worker => $worker, max_sessions => 2, max_frame_bytes => 4);
+  my ($client, $server) = connection($listener);
+  like(dies { $host->attach('bad id', $server) }, qr/invalid stream identifier/, 'rejects malformed session ID');
+  like(dies { $host->attach('caller', $listener) }, qr/connected raw stream socket required/,
+    'does not take ownership of listening sockets');
+  my $datagram = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $listener->sockport, Proto => 'udp')
+    or die "fixture UDP socket failed\n";
+  like(dies { $host->attach('caller', $datagram) }, qr/connected raw stream socket required/,
+    'does not treat a connected datagram socket as a stream');
+  $host->attach('caller', $server);
+  like(dies { $host->attach('caller', $server) }, qr/stream identifier in use/, 'rejects duplicated session ID');
+  like(dies { $host->attach('other', $server) }, qr/stream socket already attached/, 'rejects duplicate socket');
+  my ($aside, $aside_server) = connection($listener);
+  $host->attach('other', $aside_server);
+  my ($overflow, $overflow_server) = connection($listener);
+  like(dies { $host->attach('overflow', $overflow_server) }, qr/stream session limit reached/, 'enforces bounded admission');
+  close $overflow;
+  close $overflow_server;
+  like(dies { $host->serve_one('missing') }, qr/unknown stream session/, 'missing sessions are rejected');
+  like(dies { $host->serve_one('caller', timeout_ms => 0) }, qr/invalid stream I\/O timeout/, 'rejects invalid timeout');
+
+  no warnings 'redefine';
+  my @requests;
+  local *Local::SocketWorker::dispatch = sub {
+    my ($self, $id, $frame) = @_;
+    push @requests, $frame;
+    Time::HiRes::sleep(0.15) if $frame eq 'first';
+    return "R$frame";
+  };
+  # Buffer at most one frame and retain the reply if dispatch settled after
+  # the transport write deadline. It gets flushed on the next turn.
+  $host->close_session('caller');
+  close $client;
+  ($client, $server) = connection($listener);
+  my $wide = Overnet::Program::LiveHandoff::StreamHost->new(worker => $worker, max_frame_bytes => 8);
+  $wide->attach('caller', $server);
+  is(syswrite($client, "first\nnext\n"), 11, 'two frames already arriving on the same TCP stream');
+  is($wide->serve_one('caller', timeout_ms => 100), 'pending', 'settled reply survives expired output deadline');
+  is($wide->serve_one('caller'), 'served', 'next turn flushes the original reply only');
+  is(read_line($client), 'Rfirst', 'old reply bytes are sent unchanged');
+  is($wide->serve_one('caller'), 'served', 'next request is still available');
+  is(read_line($client), 'Rnext', 'second reply follows first');
+  is(\@requests, ['first', 'next'], 'each complete frame dispatched once');
+
+  send_line($aside, '12345');
+  like(dies { $host->serve_one('other') }, qr/stream request exceeds frame limit/, 'oversized frame closes only its session');
+  like(dies { $host->serve_one('other') }, qr/unknown stream session/, 'failed session not reusable');
+  $wide->close_session('caller');
+  close $client;
+  close $aside;
+};
+
+subtest 'interrupted polling preserves the admitted frame' => sub {
+  my $worker = Local::SocketWorker->new(version => 'unused');
+  my $host = Overnet::Program::LiveHandoff::StreamHost->new(worker => $worker);
+  my ($client, $server) = connection($listener);
+  $host->attach('caller', $server);
+  send_line($client, 'kept');
+  my $poll = IO::Select->can('can_read');
+  my $attempts = 0;
+  no warnings 'redefine';
+  local *IO::Select::can_read = sub {
+    return $poll->(@_) if $attempts++;
+    $! = EINTR;
+    return;
+  };
+  local *Local::SocketWorker::dispatch = sub { return $_[2] };
+  is($host->serve_one('caller'), 'served', 'poll retries after EINTR');
+  is(read_line($client), 'kept', 'frame not lost while retrying');
+  for my $error (EINTR, EAGAIN, EWOULDBLOCK, EINVAL) {
+    local $! = $error;
+    is(!!Overnet::Program::LiveHandoff::StreamHost::_retryable(), $error != EINVAL, "I/O retry classification: $error");
+  }
+  $host->close_session('caller');
+  $host->close_session('caller');
+  close $client;
+};
+
+subtest 'truncated inputs and worker failures are not replayed' => sub {
+  my $worker = Local::SocketWorker->new(version => 'unused');
+  my $host = Overnet::Program::LiveHandoff::StreamHost->new(worker => $worker);
+  my ($client, $server) = connection($listener);
+  $host->attach('caller', $server);
+  is(syswrite($client, 'partial'), 7, 'client started a frame');
+  close $client;
+  like(dies { $host->serve_one('caller') }, qr/truncated stream frame/, 'partial frame at EOF fails closed');
+
+  no warnings 'redefine';
+  local *Local::SocketWorker::dispatch = sub {
+    my ($self, $id, $frame) = @_;
+    return "has\nnewline" if $frame eq 'invalid';
+    die "private worker context\n";
+  };
+  ($client, $server) = connection($listener);
+  $host->attach('caller', $server);
+  send_line($client, 'invalid');
+  like(dies { $host->serve_one('caller') }, qr/invalid stream reply/, 'invalid reply is not sent');
+  close $client;
+
+  ($client, $server) = connection($listener);
+  $host->attach('caller', $server);
+  send_line($client, 'throws');
+  is(dies { $host->serve_one('caller') } =~ /stream worker dispatch failed/ ? 1 : 0,
+    1, 'worker exception is replaced with generic transport context');
+  my $candidate = Local::SocketWorker->new(version => 'unused-candidate');
+  is($host->replace_worker($candidate), {status => 'dispatch_uncertain'}, 'uncertain dispatch forbids handoff');
+  close $client;
+};
 
 sub admit_one {
   my ($pending, $server) = @_;
