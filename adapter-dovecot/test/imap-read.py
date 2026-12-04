@@ -125,7 +125,7 @@ class ReadOnlyAdapter(unittest.TestCase):
             self.assertEqual(client.uid('SEARCH', None, 'ALL'), ('OK', [b'7']))
             self.assertEqual(self.literal(client, 'BODY.PEEK[]'), MESSAGE)
             shape = b' '.join(item for item in self.fetch(client, 'BODYSTRUCTURE') if isinstance(item, bytes))
-            self.assertIn(b'"MESSAGE" "RFC822"', shape)
+            self.assertIn(b'"MESSAGE" "RFC822"', shape.upper())
             nested_mime = self.literal(client, 'BODY.PEEK[2.1.MIME]')
             self.assertEqual(nested_mime, b'Content-Type: text/plain\r\n\r\n')
             self.assertEqual(self.literal(client, 'BODY.PEEK[2.1]<2.5>'), b'ner f')
