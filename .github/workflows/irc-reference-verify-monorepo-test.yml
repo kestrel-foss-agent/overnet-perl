@@ -1,0 +1,27 @@
+name: IRC reference verification / monorepo layout
+
+on:
+  push:
+    branches: [kestrel/irc-ref-core-package-checks-d7dbb88]
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    runs-on: ubuntu-latest
+    name: Repository layout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dbabe81cbf3ea62139692900a9b1eab5f606eed3
+          persist-credentials: false
+      - name: Verify exact Core product tree
+        run: test "$(git rev-parse 'HEAD^{tree}')" = 46431372cdc9039bb13aa555fa9bb824e0fa108e
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        with:
+          perl-version: '5.40'
+
+      - name: Verify monorepo invariants
+        run: prove -v t/*.t
