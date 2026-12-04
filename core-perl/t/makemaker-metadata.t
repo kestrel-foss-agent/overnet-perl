@@ -96,6 +96,8 @@ is(
         t/program-adapter-registry.t
         t/program-host.t
         t/program-instance.t
+        t/program-live-handoff.t
+        t/program-live-handoff-socket.t
         t/program-protocol.t
         t/program-runtime-config.t
         t/program-runtime-construction.t
