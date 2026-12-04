@@ -51,6 +51,58 @@ BACKEND
 close $backend;
 ok eval { Overnet::Adapter::Postfix::Intake::deliver($ledger, "$dir/config", $to, $wrap->($token),
   [$^X, "$dir/backend.pl"]); 1 }, 'exact receipt accepts delivery';
+subtest 'delivery reads the committed ledger during an intake write' => sub {
+  my $writer = DBI->connect("dbi:SQLite:dbname=$ledger", '', '', {
+    RaiseError => 1, PrintError => 0, sqlite_use_immediate_transaction => 1,
+  }) or die 'writer connection';
+  $writer->begin_work;
+  # Force the writer to hold a RESERVED lock through the entire delivery.
+  $writer->do('UPDATE intake SET received_at = 999 WHERE token = ?', undef, $token);
+  my ($seen) = $writer->selectrow_array('SELECT received_at FROM intake WHERE token = ?', undef, $token);
+  is $seen, 999, 'writer sees its own uncommitted change';
+  my $ok = eval {
+    Overnet::Adapter::Postfix::Intake::deliver($ledger, "$dir/config", $to, $wrap->($token),
+      [$^X, "$dir/backend.pl"]);
+    1;
+  };
+  my $error = $@;
+  ok $ok, 'delivery reads original timestamp and bytes before the writer releases its lock' or diag $error;
+  ok !$writer->{AutoCommit}, 'writer still has an open transaction';
+  $writer->rollback;
+  $writer->disconnect;
+};
+
+subtest 'invalid ledger settings fail before creating a file' => sub {
+  my $bad_path = "$dir/intake;archive.sqlite";
+  my $err = '';
+  {
+    local *STDERR;
+    open STDERR, '>', \$err or die $!;
+    is Overnet::Adapter::Postfix::Intake::main(args => ['init', $bad_path]), 75,
+      'init refuses unsupported filename';
+  }
+  like $err, qr/semicolon/, 'init reports why the path is unsupported';
+  ok !-e $bad_path, 'unsupported filename did not leave an empty file';
+  ok !-e "$dir/intake", 'truncated path was not created either';
+
+  my $old_path = "$dir/old-runtime.sqlite";
+  {
+    local $DBD::SQLite::sqlite_version_number = 3_023_001;
+    local *STDERR;
+    $err = '';
+    open STDERR, '>', \$err or die $!;
+    is Overnet::Adapter::Postfix::Intake::main(args => ['init', $old_path]), 75,
+      'init refuses an older SQLite runtime';
+  }
+  like $err, qr/SQLite runtime 3\.24\.0 or newer is required/, 'init reports the runtime floor';
+  ok !-e $old_path, 'unsupported SQLite did not leave an empty file';
+  {
+    local $DBD::SQLite::sqlite_version_number = 3_024_000;
+    is Overnet::Adapter::Postfix::Intake::main(args => ['init', $old_path]), 0,
+      'init accepts the exact minimum runtime version';
+  }
+};
+
 subtest 'backend receives an unnamed message input on Linux' => sub {
   plan skip_all => 'requires Linux procfs' unless $^O eq 'linux' && -d '/proc/self/fd';
   my $private = "$dir/tmp";

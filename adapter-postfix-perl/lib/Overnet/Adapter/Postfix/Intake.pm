@@ -3,6 +3,7 @@ package Overnet::Adapter::Postfix::Intake;
 
 use v5.40;
 use DBI ();
+use DBD::SQLite 1.60 ();
 use DBD::SQLite::Constants qw(SQLITE_OPEN_READWRITE);
 use Errno qw(ECONNREFUSED ENOENT EWOULDBLOCK);
 use Fcntl qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_RDONLY O_RDWR O_WRONLY);
@@ -43,14 +44,30 @@ sub _random_hex ($count) {
   return unpack 'H*', $bytes;
 }
 
-sub _db ($path) {
+sub _ledger_path ($path) {
+  # DBD::SQLite splits the DSN on semicolons. Do not create an unusable file.
+  die "Ledger path must be nonempty and contain no semicolons or control characters\n"
+    unless defined($path) && length($path) && $path !~ /[;[:cntrl:]]/a;
+  return File::Spec->rel2abs($path);
+}
+
+sub _require_sqlite () {
+  die "SQLite runtime 3.24.0 or newer is required\n"
+    unless $DBD::SQLite::sqlite_version_number >= 3_024_000;
+}
+
+sub _db ($path, $write = 1) {
+  $path = _ledger_path($path);
+  _require_sqlite();
   my $db = DBI->connect("dbi:SQLite:dbname=$path", '', '', {
     RaiseError => 1, PrintError => 0, AutoCommit => 1,
-    sqlite_open_flags => SQLITE_OPEN_READWRITE, sqlite_use_immediate_transaction => 1,
+    sqlite_open_flags => SQLITE_OPEN_READWRITE, sqlite_use_immediate_transaction => $write,
   }) or _defer('ledger');
   $db->sqlite_busy_timeout(2000);
-  $db->do('PRAGMA synchronous = FULL');
-  $db->do('PRAGMA journal_mode = DELETE');
+  if ($write) {
+    $db->do('PRAGMA synchronous = FULL');
+    $db->do('PRAGMA journal_mode = DELETE');
+  }
   return $db;
 }
 
@@ -77,6 +94,8 @@ sub _source ($db) {
 }
 
 sub initialize ($path) {
+  $path = _ledger_path($path);
+  _require_sqlite();
   sysopen my $file, $path, O_WRONLY | O_CREAT | O_EXCL, 0600 or _defer('provisioning');
   close $file or _defer('provisioning');
   my $db = _db($path);
@@ -119,7 +138,8 @@ sub issue ($path, $message, $recipients, $received_at) {
 sub resolve ($path, $token, $address, $message) {
   _defer('token') unless $token =~ /\A[0-9a-f]{64}\z/a;
   $address = recipient($address);
-  my $db = _db($path);
+  # Keep both reads in one snapshot without acquiring a writer lock.
+  my $db = _db($path, 0);
   my ($source, $row) = @{_transaction($db, sub ($db) {
     return [_source($db), $db->selectrow_arrayref(
       'SELECT message, recipients, received_at FROM intake WHERE token = ?', undef, $token,
@@ -382,7 +402,7 @@ sub main (%options) {
   my @args = @{$options{args} // \@ARGV};
   my $command = shift(@args) // '';
   my $ok = eval {
-    if ($command eq 'init' && @args == 1) { initialize(File::Spec->rel2abs($args[0])); }
+    if ($command eq 'init' && @args == 1) { initialize($args[0]); }
     elsif ($command eq 'serve' && @args >= 3) {
       serve(File::Spec->rel2abs(shift @args), File::Spec->rel2abs(shift @args), @args);
     } elsif ($command eq 'deliver' && @args == 3) {
@@ -392,7 +412,12 @@ sub main (%options) {
     1;
   };
   return 0 if $ok;
-  print STDERR "Temporary intake failure\n";
+  my $error = $@;
+  if ($command eq 'init' && !ref($error) && $error =~ /\A(?:Ledger path must |SQLite runtime 3\.24\.0 or newer is required\n\z)/) {
+    print STDERR $error;
+  } else {
+    print STDERR "Temporary intake failure\n";
+  }
   return 75;
 }
 

@@ -10,7 +10,7 @@ WriteMakefile(
   MIN_PERL_VERSION => '5.040',
   PREREQ_PM => {
     'DBI'               => 0,
-    'DBD::SQLite'       => 0,
+    'DBD::SQLite'       => '1.60',
     'Sendmail::PMilter' => '1.28',
   },
 );

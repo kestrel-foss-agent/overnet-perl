@@ -35,7 +35,11 @@ before acknowledging. The callback may return a refusal or raise an exception
 to defer. The reference mail server supplies the actual Store implementation.
 
 The distribution requires Perl 5.40 or later, Sendmail::PMilter 1.28 or
-later, DBI and DBD::SQLite. It does not require Python or libmilter. The
+later, DBI, and DBD::SQLite 1.60 or later with a SQLite runtime of 3.24.0
+or later. Initialization checks the runtime before creating the ledger.
+Use a ledger path without semicolons or control characters.
+Delivery reads committed bindings without taking a writer lock.
+The adapter does not require Python or libmilter. The
 Milter endpoint is a local Unix socket; keep it in a restricted directory
 and expose it only to the intended Postfix service. The adapter uses a
 persistent sibling `.lock` file to serialize ownership. Leave that file in
