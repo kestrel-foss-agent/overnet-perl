@@ -42,6 +42,8 @@ sub _deliver ($args, $input, $receive) {
   die "received_at\n" unless $metadata->{received_at} =~ /\A[0-9]{1,10}\z/a;
 
   my $raw = _read_bounded($input, $MAX_MESSAGE);
+  my $expected_digest = sha256_hex($raw);
+  my $expected_time = 0 + $metadata->{received_at};
   my $result = $receive->($config, $metadata, $raw);
   die "custody\n" unless ref $result eq 'HASH' && ($result->{status} // '') eq 'received'
     && ref $result->{receipt} eq 'HASH';
@@ -51,9 +53,9 @@ sub _deliver ($args, $input, $receive) {
     die "receipt\n" unless defined $receipt->{$field} && !ref $receipt->{$field};
   }
   die "receipt\n" unless $receipt->{entry_id} =~ /\A[1-9][0-9]{0,17}\z/a
-    && $receipt->{content_sha256} eq sha256_hex($raw)
+    && $receipt->{content_sha256} eq $expected_digest
     && $receipt->{received_at} =~ /\A[0-9]{1,10}\z/a
-    && $receipt->{received_at} == $metadata->{received_at};
+    && $receipt->{received_at} == $expected_time;
   return;
 }
 

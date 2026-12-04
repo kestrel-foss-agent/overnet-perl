@@ -1,8 +1,10 @@
 use v5.40;
 use File::Temp qw(tempdir);
+use Cwd qw(abs_path);
 use Sendmail::PMilter 1.28 qw(:all);
 use Sendmail::PMilter::Context ();
-use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime);
+use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
+use POSIX qw(WNOHANG);
 use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC);
 use Test::More;
 use Overnet::Adapter::Postfix::Intake ();
@@ -49,6 +51,26 @@ BACKEND
 close $backend;
 ok eval { Overnet::Adapter::Postfix::Intake::deliver($ledger, "$dir/config", $to, $wrap->($token),
   [$^X, "$dir/backend.pl"]); 1 }, 'exact receipt accepts delivery';
+subtest 'backend receives an unnamed message input on Linux' => sub {
+  plan skip_all => 'requires Linux procfs' unless $^O eq 'linux' && -d '/proc/self/fd';
+  my $private = "$dir/tmp";
+  mkdir $private or die $!;
+  local $ENV{TMPDIR} = abs_path($private);
+  ok eval {
+    Overnet::Adapter::Postfix::Intake::deliver($ledger, "$dir/config", $to, $wrap->($token), [
+      $^X, '-e', q{
+        my $target = readlink '/proc/self/fd/0';
+        die "message input is still named" unless defined $target && $target =~ / \(deleted\)\z/;
+        binmode STDIN;
+        my $bytes = do { local $/; <STDIN> };
+        die "bytes" unless $bytes =~ /body\x00\xff\r\n\z/;
+        print "received\n";
+      },
+    ]);
+    1;
+  }, 'backend reads exact bytes from an already unlinked descriptor';
+  is_deeply [glob "$private/*"], [], 'no path persists in the temp directory';
+};
 rejects(sub { Overnet::Adapter::Postfix::Intake::deliver($ledger, "$dir/config", $to, $wrap->($token),
   [$^X, '-e', 'print "received\nextra\n"']) }, 'ambiguous receipt defers');
 rejects(sub { Overnet::Adapter::Postfix::Intake::deliver($ledger, "$dir/config", $to, $wrap->($token),
@@ -104,6 +126,11 @@ subtest 'bounded read and queue validation' => sub {
   my $duplicated = $wrap->($token);
   $duplicated =~ s/\r\n\r\n/\r\nX-Overnet-Intake-Token: $token\r\n\r\n/;
   rejects(sub { Overnet::Adapter::Postfix::Intake::queue_boundary($duplicated) }, 'ambiguous token defers');
+  for my $value ("prefix: $token", "prefix\r\n : $token", " $token", uc $token) {
+    my $bad = $wrap->($token);
+    $bad =~ s/(: )\Q$token\E/$1$value/;
+    rejects(sub { Overnet::Adapter::Postfix::Intake::queue_boundary($bad) }, 'entire token value must match');
+  }
 };
 
 sub frame ($type, $data = '') { return pack('N', length($data) + 1) . $type . $data; }
@@ -168,11 +195,127 @@ subtest 'real PMilter dispatch and raw header/queue contract' => sub {
   close $socket;
   waitpid $pid, 0;
   ($socket, $pid) = start_peer();
+  say_frame($socket, 'O', pack('NNN', 6, $needed, SMFIP_HDR_LEADSPC));
+  is say_frame($socket, 'M', "\0"), 'c', 'begin message with no retained headers';
+  is say_frame($socket, 'R', "<$second>\0"), 'c', 'authorize second envelope recipient';
+  is say_frame($socket, 'N'), 'c', 'empty header section';
+  my $body = "plain\r\n";
+  is say_frame($socket, 'B', $body), 'c', 'body after empty header section';
+  my $issued = say_frame($socket, 'E');
+  my ($empty_token) = $issued =~ / ([0-9a-f]{64})\0\z/a;
+  ok defined($empty_token), 'binding recorded for empty header section';
+  is answer($socket), 'c', 'intake allows queueing';
+  my $queued = "Received: local fixture\r\nX-Overnet-Intake-Token: $empty_token\r\n\r\n$body";
+  my ($parsed_token, $parsed_bytes) = Overnet::Adapter::Postfix::Intake::queue_boundary($queued);
+  is $parsed_bytes, "\r\n$body", 'delivery reconstructs the single separator';
+  my ($empty_meta, $empty_bytes) =
+    Overnet::Adapter::Postfix::Intake::resolve($ledger, $parsed_token, $second, $parsed_bytes);
+  is $empty_bytes, $parsed_bytes, 'exact intake bytes resolve at delivery';
+  close $socket;
+  waitpid $pid, 0;
+  ($socket, $pid) = start_peer();
   my $failure = say_frame($socket, 'O', pack('NNN', 6, $needed, 0));
   unlike $failure, qr/\AO/, 'missing required leading-space option cannot negotiate successfully';
   close $socket;
   waitpid $pid, 0;
   alarm 0;
+};
+
+subtest 'restart on a persistent Unix socket path' => sub {
+  plan skip_all => 'local sandbox prohibits binding Unix listeners'
+    if $ENV{OVERNET_TEST_NO_UNIX_LISTEN};
+  my $path = "$dir/intake.sock";
+  my %running;
+  my $start = sub {
+    my $pid = fork;
+    die "fork: $!" unless defined $pid;
+    if (!$pid) {
+      open STDERR, '>', '/dev/null' or POSIX::_exit(75);
+      my $status = Overnet::Adapter::Postfix::Intake::main(
+        args => ['serve', $ledger, $path, $to, $second],
+      );
+      POSIX::_exit($status);
+    }
+    $running{$pid} = 1;
+    return $pid;
+  };
+  my $wait = sub ($pid) {
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    while (clock_gettime(CLOCK_MONOTONIC) < $deadline) {
+      if (waitpid($pid, WNOHANG) == $pid) {
+        delete $running{$pid};
+        return $?;
+      }
+      sleep .01;
+    }
+    die "listener process did not exit";
+  };
+  my $ready = sub ($pid) {
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    while (clock_gettime(CLOCK_MONOTONIC) < $deadline) {
+      if (waitpid($pid, WNOHANG) == $pid) {
+        delete $running{$pid};
+        die "listener process exited before readiness: $?";
+      }
+      my $peer = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $path, Blocking => 0);
+      if ($peer) {
+        $peer->blocking(1);
+        my $flags = pack('NNN', 6, SMFIF_ADDHDRS | SMFIF_CHGHDRS, SMFIP_HDR_LEADSPC);
+        is say_frame($peer, 'O', $flags), "O$flags", 'listener negotiates a real connection';
+        close $peer;
+        return;
+      }
+      sleep .01;
+    }
+    die "listener did not become ready";
+  };
+  my $ok;
+  {
+    local $SIG{ALRM} = sub { die "listener test timed out\n" };
+    alarm 20;
+    $ok = eval {
+      # A listener not started by the adapter has no sibling lock.
+      my $foreign = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $path, Listen => 4)
+        or die "cannot bind Unix socket: $!";
+      my @identity = lstat $path;
+      is $wait->($start->()), 75 << 8, 'does not replace a different live listener';
+      is_deeply [(lstat $path)[0,1]], [@identity[0,1]], 'foreign socket remains in place';
+      close $foreign;
+
+      my $first = $start->();
+      $ready->($first);
+      @identity = lstat $path;
+      is $wait->($start->()), 75 << 8, 'second adapter cannot acquire the live listener lock';
+      is_deeply [(lstat $path)[0,1]], [@identity[0,1]], 'first adapter keeps its socket';
+      kill 'TERM', $first;
+      is $wait->($first), 0, 'PMilter listener stops cleanly';
+      ok -S $path, 'ordinary shutdown leaves the socket pathname';
+
+      my $second = $start->();
+      $ready->($second);
+      kill 'TERM', $second;
+      is $wait->($second), 0, 'restarted listener stops cleanly again';
+
+      unlink $path or die $!;
+      open my $file, '>', $path or die $!;
+      print {$file} "ordinary file\n";
+      close $file;
+      is $wait->($start->()), 75 << 8, 'does not replace a non-socket path';
+      ok -f $path, 'non-socket pathname remains intact';
+      1;
+    };
+    alarm 0;
+  }
+  my $error = $@;
+  for my $pid (keys %running) {
+    kill 'TERM', $pid;
+    eval { $wait->($pid) };
+    if ($running{$pid}) {
+      kill 'KILL', -$pid, $pid;
+      waitpid $pid, 0;
+    }
+  }
+  ok $ok, 'listener lifecycle exercised' or diag $error;
 };
 
 done_testing;

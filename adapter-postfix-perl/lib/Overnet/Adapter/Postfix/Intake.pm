@@ -4,7 +4,8 @@ package Overnet::Adapter::Postfix::Intake;
 use v5.40;
 use DBI ();
 use DBD::SQLite::Constants qw(SQLITE_OPEN_READWRITE);
-use Fcntl qw(O_CREAT O_EXCL O_RDONLY O_WRONLY);
+use Errno qw(ECONNREFUSED ENOENT EWOULDBLOCK);
+use Fcntl qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_RDONLY O_RDWR O_WRONLY);
 use File::Basename qw(dirname);
 use File::Spec ();
 use File::Temp qw(tempfile);
@@ -151,12 +152,13 @@ sub queue_boundary ($raw) {
   my @message;
   for my $field (@fields) {
     if ($field =~ /\A\Q$token_header\E:/ai) {
-      _defer('token') if defined $token || $field !~ /: ([0-9a-f]{64})\z/a;
+      _defer('token') if defined $token || $field !~ /\A(?i:\Q$token_header\E): ([0-9a-f]{64})\z/a;
       $token = $1;
     } else { push @message, $field; }
   }
   _defer('token') unless defined $token;
-  my $message = join("\r\n", @message) . "\r\n\r\n" . $body;
+  my $headers = join q{}, map { "$_\r\n" } @message;
+  my $message = $headers . "\r\n" . $body;
   _defer('size') if length($message) > MAX_BYTES;
   return ($token, $message);
 }
@@ -190,7 +192,7 @@ sub _reap ($pid, $deadline) {
 sub _backend ($backend, $config, $metadata, $message) {
   _defer('backend') unless ref($backend) eq 'ARRAY' && @$backend
     && !(grep { !defined($_) || ref($_) || !length($_) || /\0/ } @$backend);
-  my ($input) = tempfile(UNLINK => 1);
+  my $input = tempfile();
   binmode $input;
   print {$input} $message or _defer('backend');
   $input->flush or _defer('backend');
@@ -329,15 +331,48 @@ sub callbacks ($path, $routes) {
   };
 }
 
+sub _listen ($socket_path) {
+  # All instances in the restricted socket directory share a persistent
+  # startup lock. Keep it open in the parent and prefork workers.
+  sysopen my $lock, "$socket_path.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600
+    or _defer('socket lock');
+  _defer('socket lock') unless -f $lock;
+  # A cleanly stopped parent may briefly leave exiting workers holding the
+  # lock. Wait only a bounded time and never displace a running owner.
+  my $deadline = _now() + 1;
+  until (flock($lock, LOCK_EX | LOCK_NB)) {
+    _defer('socket lock') unless $! == EWOULDBLOCK && _now() < $deadline;
+    sleep 0.01;
+  }
+
+  my @before = lstat $socket_path;
+  if (@before) {
+    _defer('socket path') unless -S _;
+    my $peer = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket_path, Blocking => 0);
+    # Only a definite refusal identifies a stale socket. In particular, a
+    # full backlog or an inaccessible listener must not be removed.
+    _defer('socket in use') unless !$peer && $! == ECONNREFUSED;
+    my @after = lstat $socket_path;
+    _defer('socket path changed') unless @after && -S _
+      && $before[0] == $after[0] && $before[1] == $after[1];
+    unlink $socket_path or _defer('stale socket');
+  } else {
+    _defer('socket path') unless $! == ENOENT;
+  }
+  my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket_path, Listen => 16)
+    or _defer('socket');
+  return ($socket, $lock);
+}
+
 sub serve ($path, $socket_path, @routes) {
   my $db = _db($path);
   _source($db);
   $db->disconnect;
+  my $callbacks = callbacks($path, \@routes);
   my $milter = Sendmail::PMilter->new;
-  my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket_path, Listen => 16)
-    or _defer('socket');
+  my ($socket, $lock) = _listen($socket_path);
   $milter->set_socket($socket);
-  $milter->register('overnet-intake', callbacks($path, \@routes), SMFIF_ADDHDRS | SMFIF_CHGHDRS);
+  $milter->register('overnet-intake', $callbacks, SMFIF_ADDHDRS | SMFIF_CHGHDRS);
   $milter->set_dispatcher(Sendmail::PMilter::prefork_dispatcher());
   $milter->main(4, 100);
   _defer('listener');
