@@ -1,0 +1,412 @@
+name: Exact rebased live handoff
+
+on:
+  push:
+    branches: [kestrel/verify-rebased-live-handoff]
+
+permissions:
+  contents: read
+
+jobs:
+  core-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        perl: ['5.40', 'latest']
+    name: Perl ${{ matrix.perl }}
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        id: setup-perl
+        with:
+          perl-version: ${{ matrix.perl }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-${{ steps.setup-perl.outputs.perl-version }}-${{ hashFiles('core-perl/Makefile.PL', '.github/workflows/core-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          # --notest: install dependencies without running their own test
+          # suites. CI tests core-perl, not its dependencies (which are
+          # verified by their own CI); running the full Net::Nostr suite,
+          # including its live-relay tests, during install makes a cold
+          # cache take tens of minutes.
+          cpanm --local-lib ~/perl5 --notest --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+
+      - name: Run tests
+        working-directory: core-perl
+        run: |
+          prove -r -l -v t/
+          prove -r -l -v xt/author/
+
+  core-devel-cover:
+    runs-on: ubuntu-latest
+    name: Devel::Cover gate
+    timeout-minutes: 90
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/irc-server/lib:${{ github.workspace }}/relay-perl/lib:${{ github.workspace }}/adapter-irc-perl/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/irc-server
+          path: irc-server
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        with:
+          perl-version: '5.40'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-devel-cover-5.40-${{ hashFiles('core-perl/Makefile.PL', '.github/workflows/core-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --notest --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+          cpanm --local-lib ~/perl5 --notest Devel::Cover
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+
+      - name: Enforce per-file coverage floors
+        working-directory: core-perl
+        env:
+          OVERNET_COVERAGE: '1'
+        run: prove -l -v xt/author/devel-cover.t
+
+  relay-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        perl: ['5.40', 'latest']
+    name: Perl ${{ matrix.perl }}
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/irc-server/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/irc-server
+          path: irc-server
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        id: setup-perl
+        with:
+          perl-version: ${{ matrix.perl }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-${{ steps.setup-perl.outputs.perl-version }}-${{ hashFiles('relay-perl/Makefile.PL', '.github/workflows/relay-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+
+      - name: Run tests
+        working-directory: relay-perl
+        run: |
+          prove -r -l -v t/
+          prove -r -l -v xt/author/
+
+  relay-devel-cover:
+    runs-on: ubuntu-latest
+    name: Devel::Cover gate
+    timeout-minutes: 90
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/irc-server/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/irc-server
+          path: irc-server
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        with:
+          perl-version: '5.40'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-devel-cover-5.40-${{ hashFiles('relay-perl/Makefile.PL', '.github/workflows/relay-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+          cpanm --local-lib ~/perl5 --notest Devel::Cover
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+
+      - name: Enforce per-file coverage floors
+        working-directory: relay-perl
+        env:
+          OVERNET_COVERAGE: '1'
+        run: prove -l -v xt/author/devel-cover.t
+
+  adapter-irc-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        perl: ['5.40', 'latest']
+    name: Perl ${{ matrix.perl }}
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        id: setup-perl
+        with:
+          perl-version: ${{ matrix.perl }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-${{ steps.setup-perl.outputs.perl-version }}-${{ hashFiles('adapter-irc-perl/Makefile.PL', '.github/workflows/adapter-irc-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./adapter-irc-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+
+      - name: Run tests
+        working-directory: adapter-irc-perl
+        run: |
+          prove -r -l -v t/
+          prove -r -l -v xt/author/
+
+  adapter-irc-devel-cover:
+    runs-on: ubuntu-latest
+    name: Devel::Cover gate
+    timeout-minutes: 90
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        with:
+          perl-version: '5.40'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-devel-cover-5.40-${{ hashFiles('adapter-irc-perl/Makefile.PL', '.github/workflows/adapter-irc-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./adapter-irc-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+          cpanm --local-lib ~/perl5 --notest Devel::Cover
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+
+      - name: Enforce per-file coverage floors
+        working-directory: adapter-irc-perl
+        env:
+          OVERNET_COVERAGE: '1'
+        run: prove -l -v xt/author/devel-cover.t
+
+  monorepo-layout:
+    runs-on: ubuntu-latest
+    name: Repository layout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        with:
+          perl-version: '5.40'
+
+      - name: Verify monorepo invariants
+        run: prove -v t/*.t
+
+  relay-container-build-and-smoke:
+    if: >-
+      github.event_name != 'push' ||
+      github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    name: Build and smoke-test the relay image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - name: Ensure the Podman Quadlet generator is installed
+        run: |
+          if ! test -x /usr/libexec/podman/quadlet \
+            && ! test -x /usr/lib/systemd/system-generators/podman-system-generator \
+            && ! test -x /usr/lib/systemd/user-generators/podman-user-generator; then
+            sudo apt-get update
+            sudo apt-get install --yes --reinstall podman
+          fi
+
+      - name: Podman version
+        run: podman version
+
+      - name: Build the relay image
+        run: |
+          podman build \
+            --file relay-perl/deploy/podman/Containerfile \
+            --tag overnet-relay:ci \
+            "$GITHUB_WORKSPACE"
+
+      - name: Smoke-test the generic relay
+        run: relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
+
+      - name: Smoke-test the authority relay
+        run: |
+          relay-perl/deploy/podman/smoke-test.sh \
+            overnet-relay:ci \
+            relay-perl/deploy/podman/overnet-authority-relay.container
+
+      - name: Validate the Quadlet units
+        run: relay-perl/deploy/podman/quadlet-check.sh
+
+      - name: Export the tested image for SBOM generation
+        run: |
+          podman save --format oci-archive \
+            --output "$RUNNER_TEMP/overnet-relay.oci.tar" \
+            overnet-relay:ci
+
+      - name: Generate the SPDX SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: oci-archive:${{ runner.temp }}/overnet-relay.oci.tar
+          config: relay-perl/deploy/podman/syft.yaml
+          format: spdx-json
+          output-file: ${{ runner.temp }}/overnet-relay.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Validate the SPDX SBOM
+        run: relay-perl/deploy/podman/validate-sbom.pl --require-purl-prefix pkg:cpan/Moo@ --require-purl-prefix pkg:cpan/Net-Nostr-Core@ --require-purl-prefix pkg:cpan/Net-Nostr-Client@ --require-purl-prefix pkg:cpan/Net-Nostr-Relay@ --require-purl-prefix pkg:generic/Overnet-Core@ --require-purl-prefix pkg:generic/Overnet-Relay@ "$RUNNER_TEMP/overnet-relay.spdx.json"
+
+      - name: Upload the validated SPDX SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: overnet-relay-${{ github.sha }}-sbom
+          path: ${{ runner.temp }}/overnet-relay.spdx.json
+          if-no-files-found: error
+          retention-days: 14
+
