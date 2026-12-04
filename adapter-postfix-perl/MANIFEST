@@ -1,0 +1,8 @@
+LICENSE
+Makefile.PL
+MANIFEST
+README.md
+lib/Overnet/Adapter/Postfix.pm
+lib/Overnet/Adapter/Postfix/Intake.pm
+t/pipe-contract.t
+t/intake.t

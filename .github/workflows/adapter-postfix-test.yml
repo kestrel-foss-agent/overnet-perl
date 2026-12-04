@@ -1,0 +1,33 @@
+name: Postfix adapter tests
+
+on:
+  push:
+    paths:
+      - 'adapter-postfix-perl/**'
+      - '.github/workflows/adapter-postfix-test.yml'
+  pull_request:
+    paths:
+      - 'adapter-postfix-perl/**'
+      - '.github/workflows/adapter-postfix-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7
+        with:
+          perl-version: '5.40'
+      - name: Install adapter dependencies
+        working-directory: adapter-postfix-perl
+        run: cpanm --installdeps .
+      - name: Test Perl distribution and PMilter callbacks
+        working-directory: adapter-postfix-perl
+        run: |
+          perl Makefile.PL
+          make test
+          make disttest
