@@ -4,6 +4,7 @@ use Test2::V0;
 use FindBin;
 use IO::Socket::INET;
 use IO::Select;
+use POSIX qw(WNOHANG);
 use Overnet::Program::LiveHandoff;
 
 {
@@ -13,21 +14,26 @@ use Overnet::Program::LiveHandoff;
   use Carp qw(croak);
   use English qw(-no_match_vars);
   use IO::Select;
-  use IPC::Open2;
-  use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime);
+  use IPC::Open3;
+  use POSIX qw(WNOHANG);
+  use Symbol qw(gensym);
+  use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
 
   has version  => (is => 'ro', required => 1);
   has on_stage => (is => 'ro');
   has pid      => (is => 'rw');
   has reader   => (is => 'rw');
   has writer   => (is => 'rw');
+  has errors   => (is => 'rw');
 
   no Moo;
 
   sub start {
     my ($self) = @_;
     my ($r, $w);
-    my $pid = open2($r, $w, $EXECUTABLE_NAME, "$FindBin::Bin/program-fixtures/handoff-worker.pl", $self->version);
+    my $err = gensym;
+    my $pid = open3($w, $r, $err, $EXECUTABLE_NAME, "$FindBin::Bin/program-fixtures/handoff-worker.pl", $self->version);
+    $self->errors($err);
     $self->pid($pid);
     $self->reader($r);
     $self->writer($w);
@@ -39,10 +45,29 @@ use Overnet::Program::LiveHandoff;
     if ($self->pid) {
       close $self->writer;
       close $self->reader;
-      waitpid $self->pid, 0;
+      close $self->errors;
+      my $pid = $self->pid;
+      if (!_wait_for_exit($pid, 0.1)) {
+        kill 'TERM', $pid;
+        if (!_wait_for_exit($pid, 0.2)) {
+          kill 'KILL', $pid;
+          croak "fixture worker was not reaped\n" if !_wait_for_exit($pid, 2);
+        }
+      }
       $self->pid(undef);
     }
     return;
+  }
+
+  sub _wait_for_exit {
+    my ($pid, $seconds) = @_;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    while (clock_gettime(CLOCK_MONOTONIC) < $deadline) {
+      my $reaped = waitpid $pid, WNOHANG;
+      return 1 if $reaped != 0;
+      sleep 0.01;
+    }
+    return 0;
   }
 
   sub DESTROY {
@@ -170,5 +195,75 @@ is(read_line($client), 'two:3:3', 'same socket finishes a split frame with resto
 is(read_line($fresh), 'two:4:4', 'new socket connects and sends while handoff is staged');
 ok(!IO::Select->new($client, $fresh)->can_read(0), 'no extra replies');
 $new->stop;
+
+sub admit_one {
+  my ($pending, $server) = @_;
+  return 'full' if @{$pending} >= 1;
+  push @{$pending}, read_line($server);
+  return 'admitted';
+}
+
+for my $case (['commit', 'two', 'committed'], ['abort', 'crash', 'restore_failed']) {
+  my ($label, $version, $status) = @{$case};
+  subtest "bounded embedding queues preserve order on $label" => sub {
+    my ($client, $server) = connection($listener);
+    my $active = Local::SocketWorker->new(version => 'one');
+    $active->start;
+    my $handoff = Overnet::Program::LiveHandoff->new(worker => $active);
+
+    send_line($client, 1);
+    my @output = ($handoff->dispatch(read_line($server)));
+    send_line($client, 2);
+    my @pending;
+    is(admit_one(\@pending, $server), 'admitted', 'second request parsed before handoff');
+    my $candidate = Local::SocketWorker->new(
+      version  => $version,
+      on_stage => sub {
+        send_line($client, 3);
+        is(admit_one(\@pending, $server), 'full', 'do not consume third request when queue is full');
+        is(\@pending, ['2'], 'exactly one request admitted during transfer');
+        is(\@output, ['one:1:1'], 'settled old reply kept, not reconstructed');
+      },
+    );
+    $candidate->start;
+    is($handoff->replace_worker($candidate)->{status}, $status, "handoff reaches $status");
+    my $serving = $status eq 'committed' ? 'two' : 'one';
+
+    send_line($server, shift @output);
+    push @output, $handoff->dispatch(shift @pending);
+    is(admit_one(\@pending, $server), 'admitted', 'third request still waiting on same connection');
+    push @output, $handoff->dispatch(shift @pending);
+    send_line($server, shift @output) while @output;
+    is([map { read_line($client) } 1 .. 3], ['one:1:1', "$serving:2:2", "$serving:3:3"],
+      'replies arrive in request order, with one effect each');
+    ok(!IO::Select->new($client)->can_read(0), 'no duplicate reply');
+    $active->stop;
+    $candidate->stop;
+  };
+}
+
+subtest 'a living worker withholding restore acknowledgment times out and is reaped' => sub {
+  my ($client, $server) = connection($listener);
+  my $active = Local::SocketWorker->new(version => 'one');
+  $active->start;
+  my $handoff = Overnet::Program::LiveHandoff->new(worker => $active);
+  send_line($client, 1);
+  serve_one($handoff, $server);
+  is(read_line($client), 'one:1:1', 'first request finishes on old worker');
+
+  my $candidate = Local::SocketWorker->new(version => 'stall', on_stage => sub { send_line($client, 2) });
+  $candidate->start;
+  my $pid = $candidate->pid;
+  is($handoff->replace_worker($candidate, timeout_ms => 1000), {status => 'timed_out'},
+    'candidate does not acknowledge before bounded IPC deadline');
+  is(read_line($candidate->errors), 'restore waiting', 'candidate reached restore without acknowledging');
+  ok(kill(0, $pid), 'candidate remained alive after timeout');
+  serve_one($handoff, $server);
+  is(read_line($client), 'one:2:2', 'same socket resumes on old worker while candidate is stalled');
+  $candidate->stop;
+  is(waitpid($pid, WNOHANG), -1, 'candidate already reaped by bounded cleanup');
+  ok(!kill(0, $pid), 'candidate does not linger');
+  $active->stop;
+};
 
 done_testing;
