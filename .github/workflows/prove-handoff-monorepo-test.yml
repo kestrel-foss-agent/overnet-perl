@@ -26,3 +26,5 @@ jobs:
 
       - name: Verify monorepo invariants
         run: prove -v t/*.t
+
+# This branch validates the exact rebased product with no publication.
