@@ -1,0 +1,84 @@
+name: Rebase proof - relay container
+
+on:
+  push:
+    branches: [kestrel/prove-live-handoff-rebase-3362e36]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    if: >-
+      github.event_name != 'push' ||
+      github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    name: Build and smoke-test the relay image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - name: Ensure the Podman Quadlet generator is installed
+        run: |
+          if ! test -x /usr/libexec/podman/quadlet \
+            && ! test -x /usr/lib/systemd/system-generators/podman-system-generator \
+            && ! test -x /usr/lib/systemd/user-generators/podman-user-generator; then
+            sudo apt-get update
+            sudo apt-get install --yes --reinstall podman
+          fi
+
+      - name: Podman version
+        run: podman version
+
+      - name: Build the relay image
+        run: |
+          podman build \
+            --file relay-perl/deploy/podman/Containerfile \
+            --tag overnet-relay:ci \
+            "$GITHUB_WORKSPACE"
+
+      - name: Smoke-test the generic relay
+        run: relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
+
+      - name: Smoke-test the authority relay
+        run: |
+          relay-perl/deploy/podman/smoke-test.sh \
+            overnet-relay:ci \
+            relay-perl/deploy/podman/overnet-authority-relay.container
+
+      - name: Validate the Quadlet units
+        run: relay-perl/deploy/podman/quadlet-check.sh
+
+      - name: Export the tested image for SBOM generation
+        run: |
+          podman save --format oci-archive \
+            --output "$RUNNER_TEMP/overnet-relay.oci.tar" \
+            overnet-relay:ci
+
+      - name: Generate the SPDX SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: oci-archive:${{ runner.temp }}/overnet-relay.oci.tar
+          config: relay-perl/deploy/podman/syft.yaml
+          format: spdx-json
+          output-file: ${{ runner.temp }}/overnet-relay.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Validate the SPDX SBOM
+        run: relay-perl/deploy/podman/validate-sbom.pl --require-purl-prefix pkg:cpan/Moo@ --require-purl-prefix pkg:cpan/Net-Nostr-Core@ --require-purl-prefix pkg:cpan/Net-Nostr-Client@ --require-purl-prefix pkg:cpan/Net-Nostr-Relay@ --require-purl-prefix pkg:generic/Overnet-Core@ --require-purl-prefix pkg:generic/Overnet-Relay@ "$RUNNER_TEMP/overnet-relay.spdx.json"
+
+      - name: Upload the validated SPDX SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: overnet-relay-${{ github.sha }}-sbom
+          path: ${{ runner.temp }}/overnet-relay.spdx.json
+          if-no-files-found: error
+          retention-days: 14
+

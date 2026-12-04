@@ -1,0 +1,114 @@
+name: Rebase proof - core tests
+
+on:
+  push:
+    branches: [kestrel/prove-live-handoff-rebase-3362e36]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        perl: ['5.40', 'latest']
+    name: Perl ${{ matrix.perl }}
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        id: setup-perl
+        with:
+          perl-version: ${{ matrix.perl }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-${{ steps.setup-perl.outputs.perl-version }}-${{ hashFiles('core-perl/Makefile.PL', '.github/workflows/core-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          # --notest: install dependencies without running their own test
+          # suites. CI tests core-perl, not its dependencies (which are
+          # verified by their own CI); running the full Net::Nostr suite,
+          # including its live-relay tests, during install makes a cold
+          # cache take tens of minutes.
+          cpanm --local-lib ~/perl5 --notest --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+
+      - name: Run tests
+        working-directory: core-perl
+        run: |
+          prove -r -l -v t/
+          prove -r -l -v xt/author/
+
+  devel-cover:
+    runs-on: ubuntu-latest
+    name: Devel::Cover gate
+    timeout-minutes: 90
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/irc-server/lib:${{ github.workspace }}/relay-perl/lib:${{ github.workspace }}/adapter-irc-perl/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/irc-server
+          path: irc-server
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overnet-project/spec
+          path: spec
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        with:
+          perl-version: '5.40'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/perl5
+          key: perl-devel-cover-5.40-${{ hashFiles('core-perl/Makefile.PL', '.github/workflows/core-test.yml') }}
+
+      - name: Install dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --notest --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+          cpanm --local-lib ~/perl5 --notest Devel::Cover
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+
+      - name: Enforce per-file coverage floors
+        working-directory: core-perl
+        env:
+          OVERNET_COVERAGE: '1'
+        run: prove -l -v xt/author/devel-cover.t

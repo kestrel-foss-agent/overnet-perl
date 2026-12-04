@@ -1,0 +1,28 @@
+name: Rebase proof - monorepo layout
+
+on:
+  push:
+    branches: [kestrel/prove-live-handoff-rebase-3362e36]
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    runs-on: ubuntu-latest
+    name: Repository layout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 9c68eb29f5dfacf553f1421d86c21d43fe595704
+          persist-credentials: false
+
+      - name: Verify exact rebased revision
+        run: test "$(git rev-parse HEAD)" = 9c68eb29f5dfacf553f1421d86c21d43fe595704
+
+      - uses: shogo82148/actions-setup-perl@8b574cdc2dffdae49f803204a4f2b716a2fa1db7 # v1.44.2
+        with:
+          perl-version: '5.40'
+
+      - name: Verify monorepo invariants
+        run: prove -v t/*.t
