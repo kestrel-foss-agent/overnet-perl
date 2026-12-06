@@ -181,6 +181,7 @@ static int readonly_stream(struct mail *mail, bool body ATTR_UNUSED,
                            struct istream **stream_r)
 {
     struct index_mail *imail = INDEX_MAIL(mail);
+    const struct readonly_box *ctx = BOX_CONTEXT(mail->box);
     unsigned char *response;
     const unsigned char *p, *end;
     size_t length;
@@ -190,7 +191,7 @@ static int readonly_stream(struct mail *mail, bool body ATTR_UNUSED,
     if (imail->data.stream == NULL) {
         if (!mail_stream_access_start(mail))
             return -1;
-        if (bridge(mail->box, t_strdup_printf("FETCH %u\n", mail->uid),
+        if (bridge(mail->box, t_strdup_printf("FETCH %u %u\n", ctx->uidvalidity, mail->uid),
                    MAX_MESSAGE_BYTES + 64U, &response, &length) < 0)
             return -1;
         p = response; end = response + length;
@@ -345,7 +346,7 @@ static struct mail_save_context *readonly_save_alloc(struct mailbox_transaction_
 }
 static int readonly_save_begin(struct mail_save_context *ctx, struct istream *input ATTR_UNUSED)
 {
-    mail_storage_set_error(ctx->transaction->box->storage, MAIL_ERROR_NOTPOSSIBLE,
+    mail_storage_set_error(ctx->transaction->box->storage, MAIL_ERROR_PERM,
                            "Overnet local INBOX is read-only");
     return -1;
 }
@@ -431,7 +432,7 @@ static struct mail_storage *readonly_alloc(void)
 
 /* Dovecot normally allows temporary STORE flags on a read-only SELECT and
  * treats EXAMINE STORE/EXPUNGE as ignored success. This local adapter instead
- * rejects every explicit mutation. Dovecot still parses/drains the input. */
+ * rejects these explicit mutations before dispatch. */
 static bool reject_mutation(struct client_command_context *cmd)
 {
     client_send_tagline(cmd, "NO [NOPERM] Overnet local INBOX is read-only.");
@@ -440,8 +441,10 @@ static bool reject_mutation(struct client_command_context *cmd)
 static void guard_command(struct client_command_context *cmd)
 {
     static const char *const mutations[] = {
-        "APPEND", "STORE", "UID STORE", "COPY", "UID COPY", "MOVE", "UID MOVE",
-        "REPLACE", "UID REPLACE", "EXPUNGE", "UID EXPUNGE", "CREATE", "DELETE",
+        /* APPEND and (UID) REPLACE use the native literal parser, which drains
+         * nonsynchronizing literals even after readonly_save_begin rejects them. */
+        "STORE", "UID STORE", "COPY", "UID COPY", "MOVE", "UID MOVE",
+        "EXPUNGE", "UID EXPUNGE", "CREATE", "DELETE",
         "RENAME", "SUBSCRIBE", "UNSUBSCRIBE", "SETMETADATA", "SETQUOTA", "SETACL",
         "DELETEACL", NULL
     };

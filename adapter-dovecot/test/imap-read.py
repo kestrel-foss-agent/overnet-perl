@@ -46,6 +46,8 @@ MESSAGE = b'\r\n'.join([
 ])
 
 
+RESET_MESSAGE = MESSAGE.replace(b'Adapter fixture', b'Replacement mailbox message')
+
 class LocalIMAP(imaplib.IMAP4_stream):
     def open(self, host=None, port=None, timeout=None):
         self.host = self.port = self.sock = self.file = None
@@ -57,6 +59,17 @@ class LocalIMAP(imaplib.IMAP4_stream):
         self.writefile = self.process.stdin
         self.readfile = self.process.stdout
 
+    def read(self, size):
+        return self.record(super().read(size))
+
+    def readline(self):
+        return self.record(super().readline())
+
+    def record(self, response):
+        if hasattr(self, 'transcript'):
+            self.transcript.extend(response)
+        return response
+
 
 class ReadOnlyAdapter(unittest.TestCase):
     def setUp(self):
@@ -65,8 +78,8 @@ class ReadOnlyAdapter(unittest.TestCase):
         root = self.root = Path(tmp.name)
         for directory in ('run', 'state', 'home'):
             (root / directory).mkdir()
-        message_path = root / 'original.eml'
-        message_path.write_bytes(MESSAGE)
+        self.mailbox_path = message_path = root / 'mailbox.fixture'
+        message_path.write_bytes(b'73\n' + MESSAGE)
         helper = root / 'fixture-helper'
         helper.write_text(
             f'#!{sys.executable}\n'
@@ -74,13 +87,14 @@ class ReadOnlyAdapter(unittest.TestCase):
             'import sys\n'
             'request = sys.stdin.buffer.read()\n'
             'out = sys.stdout.buffer\n'
+            'mailbox = Path(sys.argv[1])\n'
+            'generation, msg = mailbox.read_bytes().split(b"\\n", 1)\n'
             'if request == b"SNAPSHOT\\n":\n'
-            '    if Path(sys.argv[1]).with_name("append").is_file():\n'
+            '    if generation == b"73" and mailbox.with_name("append").is_file():\n'
             '        out.write(b"OK 73 9 2\\n7 1700000000\\n8 1700000001\\n")\n'
             '    else:\n'
-            '        out.write(b"OK 73 8 1\\n7 1700000000\\n")\n'
-            'elif request == b"FETCH 7\\n":\n'
-            '    msg = Path(sys.argv[1]).read_bytes()\n'
+            '        out.write(b"OK " + generation + b" 8 1\\n7 1700000000\\n")\n'
+            'elif request == b"FETCH " + generation + b" 7\\n":\n'
             '    out.write(f"DATA {len(msg)}\\n".encode() + msg)\n'
             'else:\n'
             '    sys.exit(1)\n'
@@ -148,6 +162,30 @@ class ReadOnlyAdapter(unittest.TestCase):
             self.assertNotIn(b'\\Seen', flags)
             self.assertEqual(client.logout()[0], 'BYE')
 
+    def test_selected_uid_never_returns_bytes_from_new_generation(self):
+        old = self.connect()
+        self.assertEqual(old.select('INBOX', readonly=True), ('OK', [b'1']))
+        self.assertEqual(old.response('UIDVALIDITY')[1], [b'73'])
+        replacement = self.mailbox_path.with_suffix('.new')
+        replacement.write_bytes(b'74\n' + RESET_MESSAGE)
+        replacement.replace(self.mailbox_path)
+
+        old.transcript = bytearray()
+        try:
+            status, _ = old.uid('FETCH', '7', '(BODY.PEEK[])')
+        except imaplib.IMAP4.abort:
+            pass  # Dovecot can also terminate a session with an invalid mailbox view.
+        else:
+            self.assertEqual(status, 'NO', old.transcript)
+        self.assertNotIn(b'Replacement mailbox message', old.transcript)
+        self.assertNotRegex(bytes(old.transcript), rb'BODY\[\] \{[0-9]+\}')
+
+        fresh = self.connect()
+        self.assertEqual(fresh.select('INBOX', readonly=True), ('OK', [b'1']))
+        self.assertEqual(fresh.response('UIDVALIDITY')[1], [b'74'])
+        self.assertEqual(self.literal(fresh, 'BODY.PEEK[]'), RESET_MESSAGE)
+        self.assertEqual(fresh.logout()[0], 'BYE')
+
     def run_wire(self, command, data):
         return subprocess.run(command, input=data, capture_output=True, timeout=8,
                               env={'PATH': '/usr/bin:/bin',
@@ -169,6 +207,31 @@ class ReadOnlyAdapter(unittest.TestCase):
         self.assertIn(b'd NO [NOPERM]', result.stdout)
         self.assertIn(b'e NO', result.stdout)
         self.assertIn(b'f OK', result.stdout)
+
+    def test_rejected_nonsync_saves_preserve_command_framing(self):
+        message = b'Subject: ordinary test email\r\n\r\nFirst line.\r\nSecond line.\r\n'
+        cases = [(b'APPEND INBOX', False), (b'APPEND INBOX', True),
+                 (b'REPLACE 1 INBOX', True), (b'UID REPLACE 7 INBOX', True)]
+        for command, already_selected in cases:
+            with self.subTest(command=command, already_selected=already_selected):
+                prelude = b'a SELECT INBOX\r\n' if already_selected else b''
+                result = self.run_wire(
+                    self.command, prelude
+                    + b'b ' + command + b' {' + str(len(message)).encode('ascii') + b'+}\r\n'
+                    + message + b'\r\nc NOOP\r\nd SELECT INBOX\r\n'
+                    + b'e UID SEARCH ALL\r\nf LOGOUT\r\n',
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rejected = [line for line in result.stdout.splitlines() if line.startswith(b'b ')]
+                self.assertEqual(len(rejected), 1, result.stdout)
+                self.assertTrue(rejected[0].startswith(b'b NO [NOPERM]'), result.stdout)
+                self.assertNotRegex(result.stdout, rb'(?m)^[^\r\n]*\bBAD\b')
+                self.assertNotIn(b'Second line.', result.stdout)
+                self.assertIn(b'c OK', result.stdout)
+                self.assertIn(b'd OK [READ-ONLY]', result.stdout)
+                self.assertIn(b'* SEARCH 7\r\n', result.stdout)
+                self.assertIn(b'e OK', result.stdout)
+                self.assertIn(b'f OK', result.stdout)
 
     def test_maildir_only_is_writable_with_plugin_loaded(self):
         maildir = self.maildir()

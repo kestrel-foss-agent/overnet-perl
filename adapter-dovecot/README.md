@@ -33,6 +33,9 @@ literal reads, and that reads do not mark a message seen. Nothing is written
 to an operator mailbox. It also checks that ordinary SELECT and BODY[] remain
 read-only, that an IDLE client receives new-mail EXISTS before DONE, that
 Maildir-only accounts remain writable, and that a mixed namespace is refused.
+It also checks that a mailbox reset cannot return the replacement message to
+an old session, and that rejecting APPEND or REPLACE leaves the next IMAP
+command readable.
 The native helper lifecycle test covers inherited limits and reaping.
 Real Store and authenticated client integration are
 separate consumer checks.
@@ -49,9 +52,14 @@ receives one request on stdin and writes one response to stdout:
   `count` lines of `<uid> <received_at>\n`. UIDs are positive, strictly increasing,
   and below UIDNEXT; timestamps are Unix seconds. The same UID must continue
   to name the same immutable message for the lifetime of UIDVALIDITY.
-- `FETCH <uid>\n` returns `DATA <length>\n` followed by exactly that many
-  original message octets. The helper must exit successfully after all output;
-  missing data or a nonzero exit fails the request rather than substituting mail.
+- `FETCH <uidvalidity> <uid>\n` returns `DATA <length>\n` followed by exactly
+  that many original message octets. UIDVALIDITY identifies the mailbox
+  generation observed by the selected IMAP session. The helper must check that
+  generation in the same consistent read that resolves the UID and retrieves
+  its bytes. A mismatch or a missing UID must produce no message data. The
+  helper must exit successfully after all output; missing data or a nonzero
+  exit fails the request rather than substituting mail. The older UID-only
+  request is not supported: it cannot distinguish messages with reused UIDs.
 
 An Overnet account needs a dedicated private, prefixless Overnet INBOX
 namespace with no other namespaces. Mixing Overnet and Maildir in the same
