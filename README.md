@@ -1,13 +1,13 @@
 # Overnet Perl
 
 This monorepo contains the Perl reference implementation components developed
-together as the Overnet platform. Each component remains an independently
-buildable and releasable Perl distribution:
+together as the Overnet platform. Each component can be built independently:
 
 - `core-perl/` - shared validation, authority, and program runtime libraries
 - `relay-perl/` - relay, synchronization, deployment, and recovery tooling
 - `adapter-irc-perl/` - IRC protocol adapter
 - `adapter-postfix-perl/` - standalone inbound Postfix adapter
+- `adapter-dovecot/` - standalone read-only Dovecot storage plugin (native C)
 - `overnet-perl-style/` - shared Perl::Critic policy distribution and tooling
 
 The scalable system-test harness and deployable IRC service remain in the

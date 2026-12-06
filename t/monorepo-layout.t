@@ -25,7 +25,16 @@ for my $component (@components) {
     "$component does not retain inactive nested workflows";
 }
 
+my $dovecot = File::Spec->catdir($root, 'adapter-dovecot');
+ok -f File::Spec->catfile($dovecot, 'Makefile'),
+  'Dovecot remains an independent native component';
+ok !-e File::Spec->catfile($dovecot, 'Makefile.PL'),
+  'Dovecot does not impose a CPAN package on the native plugin';
+ok !-d File::Spec->catdir($dovecot, '.github', 'workflows'),
+  'Dovecot workflow is owned by the monorepo root';
+
 for my $workflow (qw(
+  adapter-dovecot-test.yml
   adapter-irc-mutation.yml
   adapter-irc-test.yml
   adapter-postfix-test.yml
