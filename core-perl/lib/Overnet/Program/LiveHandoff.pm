@@ -71,8 +71,15 @@ sub replace_worker {
     return {status => 'dispatch_uncertain'};
   }
 
-  $self->{updating} = 1;
   my $deadline = $self->_now + $timeout / 1000;
+  if (exists $args{deadline_ms}) {
+    my $cap = $args{deadline_ms};
+    croak "deadline_ms must be an absolute monotonic millisecond timestamp\n"
+      if !defined $cap || ref $cap || $cap !~ /\A[1-9][0-9]{0,14}\z/xsm;
+    $deadline = $cap / 1000 if $cap / 1000 < $deadline;
+    return {status => 'timed_out'} if $self->_now >= $deadline;
+  }
+  $self->{updating} = 1;
   my $current  = $self->{worker};
   my $status   = $self->_prepare($current, $candidate, $deadline);
 
@@ -194,8 +201,8 @@ its response. Dispatch during a handoff or another dispatch raises an exception.
 =head2 replace_worker
 
 Accepts a passive candidate and optionally C<timeout_ms> (default 5000).
-Pass only the time remaining after candidate startup to enforce one end-to-end
-attempt budget. Returns a hash reference with C<status> and, after commit,
+An optional absolute monotonic C<deadline_ms> caps that budget, so preparation
+started by the caller can share the same cutoff. Returns a hash reference with C<status> and, after commit,
 the C<retired> worker.
 
 =head1 CONTRACT

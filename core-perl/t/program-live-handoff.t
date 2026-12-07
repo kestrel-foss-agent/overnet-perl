@@ -155,6 +155,23 @@ subtest 'one monotonic deadline covers every step' => sub {
   }
 };
 
+subtest 'caller deadline cannot be extended by the coordinator' => sub {
+  local $Local::ClockedHandoff::CLOCK = 100;
+  my ($handoff, $old, $new) = workers();
+  my $calls = 0;
+  $new->hooks->{ready} = sub {
+    is($_[0], 100.05, 'worker gets the earlier caller deadline');
+    $Local::ClockedHandoff::CLOCK = 100.05 if ++$calls == 2;
+    return 1;
+  };
+  is($handoff->replace_worker($new, timeout_ms => 250, deadline_ms => 100_000),
+    {status => 'timed_out'}, 'expired attempt makes no worker call');
+  is($calls, 0, 'no attempt started at the cutoff');
+  is($handoff->replace_worker($new, timeout_ms => 250, deadline_ms => 100_050),
+    {status => 'timed_out'}, 'final readiness at the cutoff does not switch workers');
+  is($handoff->dispatch('a'), ['old', 1, 'a'], 'old worker retains authority');
+};
+
 subtest 'invalid configuration is rejected before dispatch' => sub {
   my ($handoff, $old, $new) = workers();
   like(dies { Overnet::Program::LiveHandoff->new('dangling') }, qr/arguments/, 'odd constructor list');

@@ -65,6 +65,8 @@ WriteMakefile(
         t/program-instance.t
         t/program-live-handoff.t
         t/program-live-handoff-socket.t
+        t/program-local-worker.t
+        t/program-worker-ipc.t
         t/program-protocol.t
         t/program-runtime-config.t
         t/program-runtime-construction.t
