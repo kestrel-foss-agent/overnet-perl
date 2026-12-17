@@ -440,6 +440,7 @@ subtest 'sessions.renew propagates auth.backend_unavailable when the identity ba
     sessions => [
       {
         session_handle => {id => 'sess-1'},
+        identity_pubkey => $fixture_pubkey,
         identity_id    => 'default',
         program_id     => 'irc.bridge',
         service        => {
@@ -1496,6 +1497,7 @@ subtest 'authenticate artifacts must match the requested scope and challenge' =>
 
   my $wrong_challenge = _dispatch($agent,
     _authorize_request(
+      renewal => JSON::true,
       artifacts => [
         {
           type   => 'nostr.event',
@@ -1508,7 +1510,7 @@ subtest 'authenticate artifacts must match the requested scope and challenge' =>
     ),
   );
   like $wrong_challenge->{error}{message}, qr/challenge tag must match/,
-    'mismatched challenge tags are refused';
+    'an initial request cannot bypass challenge matching by claiming renewal';
 };
 
 subtest 'service pins guard authorization' => sub {
@@ -1609,6 +1611,7 @@ subtest 'policy matching covers locator and identity comparisons' => sub {
 
 subtest 'session renewal edge paths' => sub {
   my %session_base = (
+    identity_pubkey => $fixture_pubkey,
     identity_id => 'default',
     program_id  => 'irc.bridge',
     service     => {locators => ['irc://irc.example.test/overnet']},
@@ -1688,9 +1691,13 @@ subtest 'state persistence failures roll back mutations' => sub {
   my $failing = Overnet::Auth::Agent->new(
     identities                   => [_direct_secret_identity()],
     allow_unattended_autoapprove => JSON::true,
+    policies                     => [$grant_params{policy}],
+    service_pins                 => {'irc://x' => {scheme => 's', value => 'original'}},
     sessions                     => [{session_handle => {id => 'sess-1'}, service => {locators => ['irc://x']}}],
     state_writer                 => sub { die "disk exploded\n" },
   );
+  my $policies = _dispatch($failing, _request('policies.list', {}))->{result}{policies};
+  my $pins = _dispatch($failing, _request('service_pins.list', {}))->{result}{service_pins};
 
   for my $case (
     ['policies.grant',      {%grant_params}],
@@ -1709,8 +1716,10 @@ subtest 'state persistence failures roll back mutations' => sub {
   is $authorize_error->{error}{code}, 'auth.internal_failure',
     'authorize reports the persistence failure';
 
-  is scalar(@{_dispatch($failing, _request('policies.list', {}))->{result}{policies}}), 0,
-    'failed grants are rolled back';
+  is _dispatch($failing, _request('policies.list', {}))->{result}{policies}, $policies,
+    'failed grants and revocations preserve existing approvals';
+  is _dispatch($failing, _request('service_pins.list', {}))->{result}{service_pins}, $pins,
+    'failed pin changes preserve the original service identity';
   ok _dispatch($failing, _request('sessions.list', {}))->{result}{sessions}[0],
     'failed revocations are rolled back';
 

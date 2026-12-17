@@ -101,12 +101,20 @@ around new => sub {
   $overnet_args{profile_contract_policy} = $overnet_args{_profile_contract_index}->policy;
   $overnet_args{profile_contracts}       = $overnet_args{_profile_contract_index}->contracts;
 
-  $args{store} //= Overnet::Relay::Store->new(defined $args{max_events} ? (max_events => $args{max_events}) : (),);
+  # Enforce capacity at admission. A rolling store could evict evidence or
+  # the new event itself before the relay acknowledges it.
+  $args{store} //= Overnet::Relay::Store->new;
+  croak 'max_events must be a positive integer'
+    if defined($args{max_events}) && (ref($args{max_events}) || $args{max_events} !~ /\A[1-9][0-9]*\z/mxs);
   my $self = $class->SUPER::new(\%args);
   for my $field (@OVERNET_RELAY_FIELDS) {
     $self->$field($overnet_args{$field});
   }
   $self->_apply_profile_limit_defaults;
+  my $store_limit = $self->store->can('max_events') ? $self->store->max_events : undef;
+  if (defined $store_limit && (!defined $self->max_events || $store_limit < $self->max_events)) {
+    $self->max_events($store_limit);
+  }
   $self->relay_info($self->_build_relay_info_document);
   return $self;
 };
@@ -115,6 +123,7 @@ around new => sub {
 # match the values the NIP-11 information document advertises, so a relay that
 # advertises a limit actually enforces it rather than only appearing to.
 my %VOLUNTEER_BASIC_LIMIT_DEFAULTS = (
+  max_events         => 10_000,
   max_subscriptions  => 32,
   max_limit          => 100,
   default_limit      => 100,
@@ -159,7 +168,8 @@ sub _build_relay_info_document {
   my ($self) = @_;
 
   my $limits = {
-    retention_seconds       => $self->retention_seconds,
+    retention_seconds => $self->retention_seconds,
+    (defined $self->max_events ? (max_events => 0 + $self->max_events) : ()),
     max_event_bytes         => $self->max_message_length // $self->max_content_length // 65_536,
     max_filter_limit        => $self->max_limit          // $self->default_limit      // 100,
     max_subscriptions       => $self->max_subscriptions  // 32,
@@ -481,10 +491,9 @@ sub _handle_event {
   my $conn   = $self->_connections->{$conn_id};
   my $result = $self->_accept_overnet_event(
     $event,
-    conn_id             => $conn_id,
-    apply_rate_limit    => 1,
-    require_author_auth => 1,
-    broadcast           => 1,
+    conn_id          => $conn_id,
+    apply_rate_limit => 1,
+    broadcast        => 1,
   );
 
   $conn->send(
@@ -498,14 +507,23 @@ sub _handle_event {
   return;
 }
 
+sub sync_seed_events {
+  my ($self, $filter) = @_;
+  for my $service (qw(query sync)) {
+    my $denied = $self->_service_rejection($service);
+    croak "$denied: local $service is restricted by service policy" if $denied;
+  }
+  my ($visible) = $self->_query_visible('sync', [$filter], 1);
+  return $visible;
+}
+
 sub accept_synced_event {
   my ($self, $event) = @_;
 
   return $self->_accept_overnet_event(
     $event,
-    apply_rate_limit    => 0,
-    require_author_auth => 0,
-    broadcast           => 1,
+    apply_rate_limit => 0,
+    broadcast        => 1,
   );
 }
 
@@ -523,21 +541,27 @@ sub _accept_overnet_event {
     return $early_acceptance;
   }
 
-  my $replaceable_message = $self->_replaceable_conflict_message($event);
-
-  # uncoverable branch true reason: no recognized Overnet kind is replaceable, so conflicts cannot arise on this path
-  if (defined $replaceable_message) {
-
-    # uncoverable statement reason: unreachable until an Overnet kind is replaceable
-    return _event_result($event, accepted => 1, stored => 0, message => $replaceable_message);
+  my ($existing, $type) = $self->_previous_version($event);
+  if ($existing && !_is_newer_event($event, $existing)) {
+    return _event_result($event, accepted => 1, stored => 0, message => "accepted: newer $type event already stored");
   }
 
-  my $addressable_message = $self->_addressable_conflict_message($event);
-  if (defined $addressable_message) {
-    return _event_result($event, accepted => 1, stored => 0, message => $addressable_message);
-  }
+  my $store = $self->store;
+  if (defined $self->max_events && $store->event_count >= $self->max_events) {
 
-  $self->store->store($event, $self->{_admission_time});
+    # A supplied auto-evicting store also needs room for the replacement
+    # until it is durable and we can safely remove its predecessor.
+    if (!$existing
+      || ($store->can('max_events') && defined $store->max_events && $store->event_count >= $store->max_events)) {
+      return _event_result($event, accepted => 0, stored => 0, message => 'unavailable: relay storage at capacity');
+    }
+  }
+  if (!$store->store($event, $self->{_admission_time}) || !$store->get_by_id($event->id)) {
+    return _event_result($event, accepted => 0, stored => 0, message => 'unavailable: event was not retained');
+  }
+  if ($existing) {
+    $store->delete_by_id($existing->id);
+  }
   if ($opts{broadcast}) {
     $self->broadcast($event);
   }
@@ -677,12 +701,11 @@ sub _proof_of_work_rejection {
 
 sub _protected_publish_rejection {
   my ($self, $event, $opts) = @_;
-  if (!($opts->{require_author_auth} && $event->is_protected)) {
+  if (!$event->is_protected) {
     return;
   }
 
-  my $authed = $self->_authenticated->{$opts->{conn_id}} || {};
-  if ($authed->{$event->pubkey}) {
+  if (defined $opts->{conn_id} && (($self->_authenticated || {})->{$opts->{conn_id}} || {})->{$event->pubkey}) {
     return;
   }
 
@@ -715,40 +738,15 @@ sub _early_acceptance_result {
   return;
 }
 
-sub _replaceable_conflict_message {
+sub _previous_version {
   my ($self, $event) = @_;
-  if (!$event->is_replaceable) {
-    return;
+  if ($event->is_replaceable) {
+    return ($self->store->find_replaceable($event->pubkey, $event->kind), 'replaceable');
   }
-
-  my $existing = $self->store->find_replaceable($event->pubkey, $event->kind);
-  if (!$existing) {
-    return;
+  if ($event->is_addressable) {
+    return ($self->store->find_addressable($event->pubkey, $event->kind, $event->d_tag), 'addressable');
   }
-  if (_is_newer_event($event, $existing)) {
-    $self->store->delete_by_id($existing->id);
-    return;
-  }
-
-  return 'accepted: newer replaceable event already stored';
-}
-
-sub _addressable_conflict_message {
-  my ($self, $event) = @_;
-  if (!$event->is_addressable) {
-    return;
-  }
-
-  my $existing = $self->store->find_addressable($event->pubkey, $event->kind, $event->d_tag);
-  if (!$existing) {
-    return;
-  }
-  if (_is_newer_event($event, $existing)) {
-    $self->store->delete_by_id($existing->id);
-    return;
-  }
-
-  return 'accepted: newer addressable event already stored';
+  return;
 }
 
 sub _handle_req {
@@ -1210,21 +1208,30 @@ relay-to-relay sync ingestion behavior to L<Net::Nostr::Relay>.
 
 =head2 new
 
-Creates an Overnet relay.
+Creates an Overnet relay. C<max_events> bounds retained events (10,000
+for C<volunteer-basic> by default). At capacity new records return
+C<unavailable> without evicting retained evidence. Replays and replacements
+that need no additional retained slots remain possible. Supply a store
+without automatic eviction so a replacement can be saved before deletion.
 
 =head2 broadcast
 
 Publishes to currently permitted subscriptions, closing those no longer allowed.
+
+=head2 sync_seed_events
+
+Returns anonymously visible events matching the supplied filter, without
+query limits, for in-process reconciliation. Requires open query and sync
+services. A denied inventory request raises a policy error.
 
 =head2 accept_synced_event
 
   my $result = $relay->accept_synced_event($event);
 
 Validates and ingests an event that arrived through relay-to-relay sync.
-This follows the same Overnet event validation and replaceable/addressable
-storage semantics as a normal publish, but it skips client-specific publish
-controls such as per-connection rate limiting and author-authenticated
-protected-event checks.
+The same validation, publishing policy, storage cap and author authentication
+rules apply as for normal publication. There is no client connection to rate
+limit or authenticate, so protected events are refused.
 
 Returns a hashref containing C<accepted>, C<stored>, C<event_id>, and
 C<message>.
@@ -1290,9 +1297,9 @@ exists: core.md section on retention requires that retention-related outcomes
 exposed to clients be represented meaningfully, and a client reading this value
 will believe events older than the window are gone.
 
-For a bound this relay does enforce, see C<max_content_events> in
-L<Overnet::Authority::HostedChannel::Relay>, which caps retained
-non-authoritative events and never evicts anything authorization reads.
+Use C<max_events> to cap the number of retained events. The separate
+L<Overnet::Authority::HostedChannel::Relay> offers C<max_content_events>
+to limit ordinary content while retaining authorization history.
 
 =head2 max_negentropy_sessions
 

@@ -42,10 +42,16 @@ sub _handle_event {
   my $duplicate = !$error && $self->store->get_by_id($event->id);
   my $now       = $self->{authority_clock}->();
   local $self->{authority_admission_time} = $now;    ## no critic (Variables::ProhibitLocalVars) -- Scope the receiver clock to this admission.
-  $error ||= $self->_authority_rejection($connection_id, $event, $duplicate, $now);
+  my ($assignment_id, $admitted_at);
+  if (!$error) {
+    ($error, $assignment_id, $admitted_at) = $self->_authority_rejection($connection_id, $event, $duplicate, $now);
+  }
   if (!$error && !$duplicate) {
-    $self->store->store($event, $now);
-    $self->broadcast($event);
+    if ($self->store->store($event, $admitted_at // $now, $assignment_id) && $self->store->get_by_id($event->id)) {
+      $self->broadcast($event);
+    } else {
+      $error = 'unavailable: authority event was not retained';
+    }
   }
   $self->_connections->{$connection_id}->send(
     Net::Nostr::Message->new(
@@ -72,10 +78,11 @@ sub _authority_rejection {
     return 'invalid: event has expired';
   }
   if (!$duplicate) {
-    my ($accepted, $reason) = $self->on_event->($event);
+    my ($accepted, $reason, $assignment_id, $admitted_at) = $self->on_event->($event);
     if (!$accepted) {
       return $reason || 'unauthorized: authority rejected event';
     }
+    return (undef, $assignment_id, $admitted_at);
   }
   return;
 }

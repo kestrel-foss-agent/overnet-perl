@@ -184,6 +184,21 @@ subtest 'WebSocket boundary rejects ambiguous JSON before invoking Nostr parser'
   like $raw->{sent}[-1][2], qr/^invalid:/, 'inherited parsing error has an invalid prefix';
 };
 
+subtest 'in-process sync discloses only anonymous readable inventory' => sub {
+  my $relay = RestrictedAuditRelay->new;
+  my $shown = event();
+  $relay->store->store($_) for ($shown, event(key => $other));
+  my $filter = Net::Nostr::Filter->new(kinds => [37_800]);
+  is_deeply [map { $_->id } @{$relay->sync_seed_events($filter)}], [$shown->id],
+    'hidden IDs are absent from the local reconciliation set';
+  for my $service (qw(query sync)) {
+    my $private = relay(service_policies => {$service => 'auth'});
+    my $worked = eval { $private->sync_seed_events($filter); 1 };
+    ok !$worked, "$service cannot be bypassed through direct store access";
+    like $@, qr/unauthorized/, 'explicit policy failure';
+  }
+};
+
 subtest 'custom stores cannot invent object retention evidence' => sub {
   my $relay = relay(store => Net::Nostr::RelayStore->new);
   my ($status) = read_object($relay);
@@ -208,6 +223,37 @@ subtest 'bounded file store replays eviction without changing its log' => sub {
   $restored->store(event(at => 5), 30);
   $restored = Overnet::Relay::Store::File->new(path => $path, max_events => 1);
   is_deeply [map { $_->id } @{$restored->all_events}], [$new->id], 'self-evicted incoming event stays absent';
+};
+
+subtest 'refused or unretained writes cannot replace the last accepted state' => sub {
+  my $relay = relay(max_events => 1);
+  my $previous = event(at => 10);
+  my $new = event(at => 20);
+  ok $relay->accept_synced_event($previous)->{stored}, 'predecessor retained';
+  for my $status (0, 1) {
+    no warnings 'redefine';
+    local *Overnet::Relay::Store::store = sub { return $status };
+    my $result = $relay->accept_synced_event($new);
+    ok !$result->{accepted} && !$result->{stored}, 'requires both a successful store and a retained event';
+    like $result->{message}, qr/\Aunavailable:/, 'reports unavailability';
+    ok $relay->store->get_by_id($previous->id), 'predecessor still retained';
+    ok !$relay->store->get_by_id($new->id), 'no new state';
+  }
+  my $bounded = relay(store => Overnet::Relay::Store->new(max_events => 1));
+  ok $bounded->accept_synced_event($previous)->{stored}, 'custom store full';
+  ok !$bounded->accept_synced_event($new)->{accepted}, 'automatic eviction cannot be used to make room';
+  ok $bounded->store->get_by_id($previous->id), 'no loss of prior state';
+};
+
+subtest 'lowering the volunteer limit preserves already accepted events' => sub {
+  my $store = Overnet::Relay::Store->new;
+  my $original = relay(max_events => 2, store => $store);
+  my @events = map { event(object => $_) } qw(A B C);
+  ok $original->accept_synced_event($events[$_])->{stored}, 'within original limit' for 0, 1;
+  my $limited = relay(max_events => 1, store => $store);
+  is $store->event_count, 2, 'retained existing events above the new limit';
+  ok !$limited->accept_synced_event($events[2])->{accepted}, 'further growth prevented';
+  ok $store->get_by_id($events[$_]->id), 'original event still available' for 0, 1;
 };
 
 subtest 'persistence failure cannot leave usable uncommitted authority in memory' => sub {

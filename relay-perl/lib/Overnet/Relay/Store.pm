@@ -2,15 +2,29 @@ package Overnet::Relay::Store;
 
 use strictures 2;
 use parent 'Net::Nostr::RelayStore';
+use Carp qw(croak);
 use JSON ();
 
 our $VERSION = '0.001';
 
+sub _check_acceptance {
+  my ($self, $accepted_at, $assignment_id) = @_;
+  croak 'Invalid acceptance time' if defined($accepted_at) && (ref($accepted_at) || $accepted_at !~ /\A[0-9]+\z/mxs);
+  croak 'Invalid acceptance assignment'
+    if defined($assignment_id)
+    && (!defined($accepted_at) || ref($assignment_id) || $assignment_id !~ /\A[0-9a-f]{64}\z/mxs);
+  return;
+}
+
 sub store {
-  my ($self, $event, $acceptance) = @_;
+  my ($self, $event, $acceptance, $assignment_id) = @_;
+  $self->_check_acceptance($acceptance, $assignment_id);
   my $stored = $self->SUPER::store($event);
   if ($stored && $self->get_by_id($event->id) && defined $acceptance) {
     $self->{_accepted_at}{$event->id} = $acceptance;
+    if (defined $assignment_id) {
+      $self->{_assignments}{$event->id} = $assignment_id;
+    }
   }
   return $stored;
 }
@@ -18,13 +32,18 @@ sub store {
 sub acceptance_for {
   my ($self, $id) = @_;
   return if !exists $self->{_accepted_at}{$id};
-  return {event_id => $id, accepted_at => $self->{_accepted_at}{$id}};
+  my $receipt = {event_id => $id, accepted_at => $self->{_accepted_at}{$id}};
+  if (exists $self->{_assignments}{$id}) {
+    $receipt->{assignment_id} = $self->{_assignments}{$id};
+  }
+  return $receipt;
 }
 
 sub delete_by_id {
   my ($self, $id) = @_;
   my $event = $self->SUPER::delete_by_id($id);
   delete $self->{_accepted_at}{$id};
+  delete $self->{_assignments}{$id};
   if ($event) {
     my %tags = map { @{$_} >= 2 ? ($_->[0] => $_->[1]) : () } @{$event->tags};
     if ($event->kind == 37_800) {
@@ -60,7 +79,7 @@ sub discarded_removal {
 sub clear {
   my ($self) = @_;
   $self->SUPER::clear;
-  delete @{$self}{qw(_accepted_at _discarded_states _discarded_removals)};
+  delete @{$self}{qw(_accepted_at _assignments _discarded_states _discarded_removals)};
   return 1;
 }
 
@@ -91,6 +110,8 @@ resurrecting older state when evidence is missing. The file store persists them.
 
 Stores an event. The optional second argument is a trusted local admission time
 supplied only after validation, never a timestamp received from a peer.
+Named authorities supply the verified activating commit ID as the third
+argument. It is historical evidence, never a live session activation.
 
 =head2 acceptance_for
 

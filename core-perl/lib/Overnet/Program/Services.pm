@@ -249,6 +249,9 @@ sub list_storage_keys {
 sub append_event_entry {
   my ($self, %args) = @_;
   my $stream = _require_string_param('stream', $args{stream});
+  if (index($stream, 'runtime.accepted.') == 0) {
+    CORE::die {code => 'runtime.permission_denied', message => 'Only the runtime may append accepted output'};
+  }
   _require_present_param('event', \%args);
   my $event = _require_object_param('event', $args{event});
 
@@ -258,9 +261,24 @@ sub append_event_entry {
   );
 }
 
+sub _can_read_private_messages {
+  my ($permissions) = @_;
+  return Overnet::Program::Permissions->has_permission(
+    permissions => $permissions,
+    permission  => 'private_messages.read',
+  );
+}
+
 sub read_event_entries {
   my ($self, %args) = @_;
-  my $stream    = _require_string_param('stream', $args{stream});
+  my $stream = _require_string_param('stream', $args{stream});
+  if ($stream eq $self->{runtime}->emitted_stream_name('private_message')
+    && !_can_read_private_messages($args{permissions})) {
+    CORE::die {
+      code    => 'runtime.permission_denied',
+      message => 'Reading private history requires private_messages.read'
+    };
+  }
   my %read_args = (stream => $stream,);
 
   if (exists $args{after_offset}) {
@@ -299,9 +317,10 @@ sub open_subscription {
   }
 
   $self->{runtime}->open_subscription(
-    session_id      => $session_id,
-    subscription_id => $subscription_id,
-    query           => $query,
+    session_id            => $session_id,
+    subscription_id       => $subscription_id,
+    query                 => $query,
+    read_private_messages => _can_read_private_messages($args{permissions}),
   );
 
   return {subscription_id => $subscription_id,};
@@ -581,8 +600,9 @@ sub emit_private_message {
   my $message = _require_object_param('message', $args{message});
 
   return $self->{runtime}->accept_emitted_private_message(
-    method    => 'overnet.emit_private_message',
-    candidate => $message,
+    method     => 'overnet.emit_private_message',
+    candidate  => $message,
+    session_id => $args{session_id},
   );
 }
 
@@ -639,8 +659,8 @@ sub _build_bus {
     'storage.delete'                   => {impl => 'delete_storage_value'},
     'storage.list'                     => {impl => 'list_storage_keys'},
     'events.append'                    => {impl => 'append_event_entry'},
-    'events.read'                      => {impl => 'read_event_entries'},
-    'subscriptions.open'               => {impl => 'open_subscription',  context => ['session_id']},
+    'events.read'                      => {impl => 'read_event_entries', context => ['permissions']},
+    'subscriptions.open'               => {impl => 'open_subscription',  context => [qw(session_id permissions)]},
     'subscriptions.close'              => {impl => 'close_subscription', context => ['session_id']},
     'nostr.publish_event'              => {impl => 'publish_nostr_event'},
     'nostr.query_events'               => {impl => 'query_nostr_events'},
@@ -655,7 +675,7 @@ sub _build_bus {
     'adapters.close_session'           => {impl => 'close_adapter_session', context => ['session_id']},
     'overnet.emit_event'               => {impl => 'emit_event'},
     'overnet.emit_state'               => {impl => 'emit_state'},
-    'overnet.emit_private_message'     => {impl => 'emit_private_message'},
+    'overnet.emit_private_message'     => {impl => 'emit_private_message', context => ['session_id']},
     'overnet.emit_capabilities'        => {impl => 'emit_capabilities'},
   );
 

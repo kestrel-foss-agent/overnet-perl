@@ -43,10 +43,13 @@ PublishPort=127.0.0.1:7447:7447
 # Relay invocation. The image entrypoint dispatches this role directly to the
 # generic relay script. The --store-file path must stay inside the mounted
 # volume above so events survive container restarts.
+# At the event limit the relay refuses writes that need another slot.
+# Lowering the limit keeps existing records.
 Exec=relay --host 0.0.0.0 --port 7447 \
   --name "Overnet Relay" \
   --description "Public Overnet relay" \
   --relay-profile volunteer-basic \
+  --max-events 10000 \
   --store-file /var/lib/overnet/relay/store.json \
   --health-file /var/lib/overnet/relay/health.json \
   --max-connections-per-ip 64 \

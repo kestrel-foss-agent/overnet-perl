@@ -509,7 +509,41 @@ subtest 'instance construction validates its collaborators' => sub {
   is($zero_ids->instance_id, '0', 'a literal 0 instance id is preserved, not replaced by the default');
 
   my $defaulted = Overnet::Program::Instance->new(%valid, instance_id => undef, runtime_program_id => undef);
-  is($defaulted->instance_id, 'instance-1', 'undef instance ids fall back to the default');
+  like($defaulted->instance_id, qr/^instance-[0-9a-f]{32}$/, 'the host supplies a unique default id');
+};
+
+subtest 'instances sharing a runtime cannot claim each other\'s resources' => sub {
+  my $runtime = Overnet::Program::Runtime->new;
+  my $services = Overnet::Program::Services->new(runtime => $runtime);
+  my ($one, $two) = map { _ready_instance(service_handler => $services) } 1 .. 2;
+  isnt $one->instance_id, $two->instance_id, 'even instances of the same program have separate session ids';
+  $runtime->schedule_timer(session_id => $one->instance_id, timer_id => 'private', delay_ms => 0);
+  is $two->drain_runtime_notifications, [], 'another instance cannot consume this notification';
+  is scalar @{$one->drain_runtime_notifications}, 1, 'the owner still receives it';
+  like dies { Overnet::Program::Instance->new(service_handler => $services, instance_id => $one->instance_id) },
+    qr/instance_id already in use/, 'an explicit duplicate is refused';
+  $one->abort_session;
+  $runtime->release_session_resources(session_id => $one->instance_id);
+  ok(Overnet::Program::Instance->new(service_handler => $services, instance_id => $one->instance_id),
+    'a host may explicitly reuse a fully released name');
+  my %args = (service_handler => $services, instance_id => 'shared', permissions => ['timers.write']);
+  {
+    my $abandoned = Overnet::Program::Instance->new(%args);
+    is $abandoned->instance_id, 'shared', 'an unstarted instance reserves its ID';
+  }
+  my $old = _ready_instance(%args);
+  $runtime->release_session_resources(session_id => 'shared');
+  my $next = _ready_instance(%args);
+  $runtime->schedule_timer(session_id => 'shared', timer_id => 'replacement', delay_ms => 0);
+  is $old->drain_runtime_notifications, [], 'released instance cannot read a new session with its former ID';
+  my $reply = $old->process_program_message(Overnet::Program::Protocol::build_request(
+      id => 'stale', method => 'timers.cancel', params => {timer_id => 'replacement'}));
+  is $reply->{send}{error}{code}, 'runtime.service_unavailable', 'stale instance cannot act as the replacement';
+  undef $old;
+  is scalar @{$next->drain_runtime_notifications}, 1, 'dropping a stale instance leaves the new session alone';
+  $runtime->schedule_timer(session_id => 'shared', timer_id => 'last', delay_ms => 0);
+  undef $next;
+  is _ready_instance(%args)->drain_runtime_notifications, [], 'abandoned session resources are released with the ID';
 };
 
 subtest 'state machine rejections outside the ready state' => sub {

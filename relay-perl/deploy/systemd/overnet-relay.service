@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment=OVERNET_RELAY_MAX_EVENTS=10000
 EnvironmentFile=/etc/overnet/overnet-relay.env
 ExecStart=/usr/bin/env perl /opt/overnet/relay-perl/bin/overnet-relay-service.pl \
   --host ${OVERNET_RELAY_HOST} \
@@ -14,6 +15,7 @@ ExecStart=/usr/bin/env perl /opt/overnet/relay-perl/bin/overnet-relay-service.pl
   --software ${OVERNET_RELAY_SOFTWARE} \
   --version ${OVERNET_RELAY_VERSION} \
   --relay-profile ${OVERNET_RELAY_PROFILE} \
+  --max-events ${OVERNET_RELAY_MAX_EVENTS} \
   --store-file ${OVERNET_RELAY_STORE_FILE} \
   --health-file ${OVERNET_RELAY_HEALTH_FILE} \
   --log-file ${OVERNET_RELAY_LOG_FILE} \

@@ -181,6 +181,11 @@ subtest 'delegation grants validate every field' => sub {
 
   is $verify->(authority_pubkey => 'nope')->{reason}, 'authority_pubkey is required',
     'the authority pubkey is validated first';
+  is $verify->(assignment_id => 'bad')->{valid}, 0, 'malformed assignment cannot activate a grant';
+  is $verify->(assignment_id => 'e' x 64, session_id => 'fresh')->{valid}, 0,
+    'recovered grant cannot match a freshly issued session identifier';
+  is $verify->(assignment_id => 'e' x 64)->{activation},
+    {assignment_id => 'e' x 64, grant_id => $grant->{id}}, 'activation binds an exact grant ID';
   is $verify->(event => [])->{reason},     'event must be an object',                    'events must be hashes';
   is $verify->(kind  => 14_143)->{reason}, 'delegation event uses the wrong event kind', 'kind mismatches are refused';
   is $verify->(authority_pubkey => 'e' x 64)->{reason},
@@ -272,6 +277,28 @@ subtest 'delegated action checks are reusable outside hosted IRC channels' => su
     1, 'trusted history of this exact action permits later verification';
   is $check->(now => 2_001, trusted_acceptance => {event_id => '0' x 64, accepted_at => 1_999})->{valid},
     0, 'another event receipt cannot authorize a new ID';
+  my $assignment_id = 'a' x 64;
+  my $activation = {assignment_id => $assignment_id, grant_id => $grant->id};
+  my $receipt = {assignment_id => $assignment_id, accepted_at => 1_999, event_id => $action->id};
+  my %live = (assignment_id => $assignment_id, activation => $activation);
+  my %past = (assignment_id => $assignment_id, historical => 1, trusted_acceptance => $receipt);
+  is $check->(%live)->{valid}, 1, 'a current session authorizes a new action under its original assignment';
+  is $check->(%live, assignment_id => 'b' x 64)->{valid}, 0, 'the same grant is inactive after a move';
+  is $check->(trusted_acceptance => $receipt)->{valid}, 0, 'a named receipt cannot be used as static evidence';
+  is $check->(assignment_id => undef)->{valid}, 0, 'unknown assignment cannot downgrade to static admission';
+  is $check->(activation => $activation)->{valid}, 0, 'activation without a trusted route is insufficient';
+  is $check->(assignment_id => $assignment_id)->{valid}, 0, 'missing activation fails closed';
+  is $check->(%live, activation => {%{$activation}, grant_id => 'f' x 64})->{valid}, 0,
+    'activation cannot be borrowed from another grant';
+  is $check->(%live, now => 2_000, trusted_acceptance => $receipt)->{valid}, 0,
+    'receipt cannot extend live admission';
+  is $check->(%past, now => 2_000)->{valid}, 1, 'original evidence works after expiry';
+  is $check->(%past, trusted_acceptance => undef)->{valid}, 0, 'named history always requires a receipt';
+  for my $change ({event_id => 'b' x 64}, {accepted_at => 'never'}, {accepted_at => 2_000}, {assignment_id => undef}) {
+    is $check->(%past, trusted_acceptance => {%{$receipt}, %{$change}})->{valid}, 0,
+      'invalid historical evidence rejected even while grant unexpired';
+  }
+  is $check->(%past, now => 1_998)->{valid}, 0, 'future acceptance evidence is unusable';
   my $boundary_action = Overnet::Core::Nostr->event_from_wire(
     $delegate->create_event_hash(kind => 1, created_at => 2_000, content => q{}, tags => []));
   is $check->(event => $boundary_action)->{valid}, 0, 'event time at expiry is also rejected';

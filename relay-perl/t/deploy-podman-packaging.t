@@ -424,6 +424,7 @@ unlike $entrypoint_text, qr{/bin/(?:ba)?sh}mx,
   'entrypoint does not depend on a shell';
 
 my $container_unit_text = _slurp($container_unit);
+like $container_unit_text, qr{--max-events\s+10000\b}mx, 'volunteer relay sets an admission limit';
 like $container_unit_text, qr{^\[Container\]}mx,
   'Quadlet unit declares a [Container] section';
 like $container_unit_text, qr{^Image=}mx,
@@ -556,6 +557,8 @@ ok -f $authority_vol,  'authority relay Quadlet .volume unit exists';
 ok -f $authority_bin,  'authority relay entrypoint exists';
 
 my $authority_unit_text = _slurp($authority_unit);
+unlike $authority_unit_text, qr{^[^#\n]*--max-content-events\b}mx, 'authority content eviction stays opt-in';
+unlike $authority_unit_text, qr{--max-events\b}mx, 'authority never evicts controls under a generic storage limit';
 like $authority_unit_text, qr{^Image=quay\.io/overnet/relay:main$}mx,
   'authority relay reuses the generic relay image';
 like $authority_unit_text, qr{^Pull=missing$}mx,

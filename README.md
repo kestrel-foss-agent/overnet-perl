@@ -16,6 +16,21 @@ and [`irc-server`](https://github.com/overnet-project/irc-server) repositories.
 The authoritative protocol specification remains in the separate
 [`spec`](https://github.com/overnet-project/spec) repository.
 
+## The three pillars in this repository
+
+The [design goals](https://github.com/overnet-project/spec/blob/main/docs/decisions.md#spec-three-pillars)
+guide these checks in the current implementation.
+
+- **User control and workspaces.** The [auth agent](core-perl/README.md#auth-agent)
+  binds approvals to a program and key. The [runtime](core-perl/README.md#sharing-a-program-runtime)
+  checks which instances may read private messages or use secrets.
+- **Community governance.** [Naming verification](core-perl/README.md#naming-verification)
+  identifies each hosting assignment. A [named channel](relay-perl/README.md#hosted-channels)
+  keeps its roles and bans across a move and requires fresh grants for new actions.
+- **Open, contributed infrastructure.** Operators can [limit relay storage](relay-perl/README.md#what-the-relay-stores).
+  [Replicas and backups](relay-perl/README.md#replication-and-recovery) carry
+  data without giving their operators permission to act for the community.
+
 ## Development
 
 The machine-local root `.plx` layout selects the shared project Perl and source

@@ -76,7 +76,7 @@ sub BUILDARGS {
     read_chunk_size        => 0 + $read_chunk_size,
     startup_timeout_ms     => 0 + $startup_timeout_ms,
     shutdown_timeout_ms    => 0 + $shutdown_timeout_ms,
-    transcript             => [],
+    transcript             => $args{record_transcript} ? [] : undef,
     observed_notifications => [],
     stderr_output          => q{},
   };
@@ -232,7 +232,24 @@ sub stderr_output {
 
 sub transcript {
   my ($self) = @_;
-  return _clone_json($self->{transcript});
+  return _clone_json($self->{transcript} || []);
+}
+
+sub _record_message {
+  my ($self, $direction, $message) = @_;
+  return if !$self->{transcript};
+  push @{$self->{transcript}}, {direction => $direction, message => $self->_transcript_message($message)};
+  return;
+}
+
+sub _transcript_message {
+  my ($self, $message) = @_;
+
+  # Unknown types, methods and extra fields can contain arbitrary private data.
+  my ($valid) = $self->{protocol}->validate_message($message);
+  return {} if !$valid;
+  return {type => 'response'} if $message->{type} eq 'response';
+  return {type => $message->{type}, method => $message->{method}};
 }
 
 sub observed_notifications {
@@ -413,6 +430,8 @@ sub request_shutdown {
     croak "Program did not exit after runtime.shutdown\n";
   }
 
+  # waitpid can report exit before the last stderr write was polled.
+  $self->_drain_child_stderr;
   return {
     state       => $self->current_state,
     wait_status => $self->wait_status,
@@ -466,14 +485,13 @@ sub _spawn_child {
   $child_out->autoflush(1);
   $child_err->autoflush(1);
 
-  $self->{pid}                        = $pid;
-  $self->{child_in}                   = $child_in;
-  $self->{child_out}                  = $child_out;
-  $self->{child_err}                  = $child_err;
-  $self->{wait_status}                = undef;
-  $self->{exit_code}                  = undef;
-  $self->{exit_signal}                = undef;
-  $self->{released_runtime_resources} = 0;
+  $self->{pid}         = $pid;
+  $self->{child_in}    = $child_in;
+  $self->{child_out}   = $child_out;
+  $self->{child_err}   = $child_err;
+  $self->{wait_status} = undef;
+  $self->{exit_code}   = undef;
+  $self->{exit_signal} = undef;
   return;
 }
 
@@ -566,11 +584,7 @@ sub _process_stdout_chunk {
   my $progress = 0;
   for my $message (@{$messages}) {
     $progress++;
-    push @{$self->{transcript}},
-      {
-      direction => 'from_program',
-      message   => _clone_json($message),
-      };
+    $self->_record_message('from_program', $message);
 
     my $result =
       eval { $self->{instance}->process_program_message($message) };
@@ -636,11 +650,7 @@ sub _send_message {
     $offset += $written;
   }
 
-  push @{$self->{transcript}},
-    {
-    direction => 'to_program',
-    message   => _clone_json($message),
-    };
+  $self->_record_message('to_program', $message);
 
   return 1;
 }
@@ -752,23 +762,8 @@ sub _reap_child_until {
 
 sub _release_runtime_resources {
   my ($self) = @_;
-  if ($self->{released_runtime_resources}) {
-    return;
-  }
-  if (!(defined $self->{runtime})) {
-    return;
-  }
-  if (!(defined $self->{instance})) {
-    return;
-  }
-
-  my $instance_id = $self->{instance}->instance_id;
-  if (!(defined $instance_id && length $instance_id)) {
-    return;
-  }
-
-  $self->{runtime}->release_session_resources(session_id => $instance_id,);
-  $self->{released_runtime_resources} = 1;
+  return if !defined $self->{pid};
+  $self->{instance}->release_runtime_resources;
   return;
 }
 
@@ -1006,7 +1001,10 @@ Public API entry point.
 
 =head2 transcript
 
-Public API entry point.
+Returns an empty list reference by default. With C<record_transcript =E<gt> 1>
+the host retains the direction, recognized type and method. Invalid messages
+record only the direction. IDs, bodies and extra fields are omitted. Program log and health
+notifications and standard error remain separate, program-controlled data.
 
 =head2 observed_notifications
 

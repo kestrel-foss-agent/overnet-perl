@@ -119,6 +119,7 @@ subtest 'runtime constructor protects reserved internal state' => sub {
     secret_handles        => 'bad',
     runtime_notifications => 'bad',
     secrets               => {'api-token' => 'top-secret'},
+    secret_policies       => {'api-token' => {allowed_session_ids => ['session-1']}},
   );
 
   $runtime->register_adapter(

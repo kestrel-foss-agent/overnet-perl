@@ -124,7 +124,8 @@ sub agent_args {
   }
 
   return {
-    identities                   => $self->identities,
+    identities => $self->identities,
+    (exists $args{state} ? (restoring_state => 1) : ()),
     policies                     => _clone($state->{policies}     || []),
     service_pins                 => _clone($state->{service_pins} || {}),
     sessions                     => _clone($state->{sessions}     || []),
@@ -151,12 +152,6 @@ sub mutable_state {
 
 sub _clone {
   my ($value) = @_;
-  if (!(defined $value)) {
-    return $value;
-  }
-  if (!(ref($value))) {
-    return $value;
-  }
 
   if (ref($value) eq 'HASH') {
     return {
@@ -169,7 +164,7 @@ sub _clone {
     return [map { _clone($_) } @{$value}];
   }
 
-  return "$value";
+  return $value;
 }
 
 1;

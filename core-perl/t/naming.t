@@ -11,6 +11,7 @@ use File::Temp qw(tempdir);
 use FindBin;
 use JSON ();
 use Test2::V0;
+use Overnet::Authority::Delegation;
 use Overnet::Core::Naming;
 use Overnet::Core::Naming::Verifier;
 use Overnet::Core::Nostr;
@@ -260,6 +261,20 @@ sub _test_histories {
     'naming.transition_denied', 'direct-active-host-change');
   my $suspended = _next($first,     body => {status => 'suspended'});
   my $moved     = _next($suspended, body => {status => 'active', authority => $new_host});
+  my $after = _next($moved);
+  my $route = _resolve(history => [$first, $suspended, $moved, $after], proof => _proof($after), epsilon => 2);
+  is($route->{assignment_id}, $moved->{id}, 'active updates retain the last activation commit');
+  is($route->{assignments}, {$first->{id} => $first_body->{authority}, $moved->{id} => $new_host},
+    'verified history identifies each original authority');
+  is($route->{profile_data}, $first_body->{profile_data}, 'route retains immutable profile data');
+  is($route->{usable_until}, 1148, 'reusing the route must account for clock uncertainty');
+  is(_resolve(history => $history, proof => _proof($successor))->{assignment_id}, $first->{id},
+    'registration identifies the first assignment through proof and binding updates');
+  ok(!exists _resolve(history => [$first, $suspended], proof => _proof($suspended))->{assignment_id},
+    'suspension leaves no live assignment');
+  my $resumed = _next($suspended, body => {status => 'active'});
+  is(_resolve(history => [$first, $suspended, $resumed], proof => _proof($resumed))->{assignment_id},
+    $resumed->{id}, 'resuming with the same URL and key still starts a fresh assignment');
   ok(_history_result([$first, $suspended, $moved])->{valid}, 'legal recorded transfer preserves target and profile');
   is(_body($moved)->{object_id}, _body($first)->{object_id}, 'target remains stable');
   my $retired = _next($first, body => {status => 'retired'});
@@ -289,6 +304,99 @@ sub _test_histories {
   is(_record_result(_commit($request, actor => 'other-registrar'))->{outcome},
     'untrusted', 'registrar signer is pinned');
   is(_record_result(_commit(_proof($first)))->{outcome}, 'invalid', 'binding cannot embed another event type');
+  return;
+}
+
+sub _test_transfer {
+  my $fixture  = _fixture('transfer');
+  my %cases    = map { $_->{id} => $_ } @{$fixture->{input}{cases}};
+  my %expected = map { $_->{id} => $_ } @{$fixture->{expected}{cases}};
+  my $copy = $cases{'destination-would-expose-restricted-history'};
+  my $bytes = 0;
+  my $attempt = sub {
+    return Overnet::Core::Naming->copy_restricted_history(
+      destination_may_receive => $copy->{destination_may_receive},
+      restrictions_enforced => $copy->{restrictions_enforced},
+      copy => sub { $bytes += $copy->{required_restricted_bytes}; return 1; },
+      @_,
+    );
+  };
+  ok(!$attempt->(), 'an unsafe service cannot stage private records');
+  my %safe = (%{$copy->{restrictions_enforced}}, in_service => 1);
+  for my $phase (keys %safe) {
+    my %unknown = %safe;
+    delete $unknown{$phase};
+    ok(!$attempt->(restrictions_enforced => \%unknown), "unknown $phase guarantees block copying");
+  }
+  for my $unsafe (undef, 0, 'false', {}, 2) {
+    ok(!$attempt->(destination_may_receive => $unsafe, restrictions_enforced => \%safe),
+       'recipient access must be established');
+  }
+  ok(!$attempt->(restrictions_enforced => undef), 'no restriction evidence');
+  is($bytes, $expected{$copy->{id}}{restricted_bytes_transferred}, 'no bytes released before all checks pass');
+  ok($attempt->(restrictions_enforced => \%safe), 'explicit access and protections permit the copy');
+  is($bytes, $copy->{required_restricted_bytes}, 'copy runs once');
+
+  my $move = $cases{'same-url-after-hosting-move'};
+  my ($old, $new) = @{$move}{qw(previous_assignment current_assignment)};
+  my $authority_for = sub {
+    my ($host) = @_;
+    return {relay_url => $host->{relay_url}, pubkey => $keys{$host->{authority}}->pubkey_hex};
+  };
+  my $first = _commit(_request(body => {authority => $authority_for->($old)}));
+  my $prior = $old->{trusted_prior_acceptance};
+  my $suspended = _next($first, at => $prior->{accepted_at} + 1, body => {status => 'suspended'});
+  my $next = _next($suspended, at => $move->{now}, body => {status => 'active', authority => $authority_for->($new)});
+  my $route = _resolve(
+    proof => _proof($next, at => $move->{now}, expires_at => $new->{proof_expires_at}),
+    history => [$first, $suspended, $next], now => $move->{now},
+  );
+  is($route->{assignment_id}, $next->{id}, 'same URL reactivation has a distinct assignment');
+  my %grant;
+  my %activation;
+  for my $pair ([$old->{recovered_grant}, $first], [$new->{fresh_grant}, $next]) {
+    my ($session, $commit) = @{$pair};
+    my %args = (
+      relay_url => $route->{assignments}{$commit->{id}}{relay_url},
+      scope => $move->{scope}, session_id => $session->{session},
+      expires_at => $session->{expires_at}, delegate_pubkey => $keys{bob}->pubkey_hex,
+    );
+    my $event = Overnet::Authority::Delegation->create_delegation_grant_event(
+      %args, key => $keys{alice}, created_at => $commit->{created_at},
+    );
+    my $result = Overnet::Authority::Delegation->verify_delegation_grant(
+      %args, event => $event, now => $commit->{created_at}, authority_pubkey => $keys{alice}->pubkey_hex,
+      assignment_id => $commit->{id},
+    );
+    ok($result->{valid}, 'grant verified against its authenticated session');
+    $grant{$session->{id}} = Overnet::Core::Nostr->event_from_wire($event);
+    $activation{$session->{id}} = $result->{activation};
+  }
+  my $check = sub {
+    my ($action, %args) = @_;
+    my $id = $action->{grant};
+    my $event = Overnet::Core::Nostr->event_from_wire($keys{bob}->create_event_hash(
+      kind => 9000, created_at => $action->{accepted_at} // $move->{now},
+      content => $action->{event_id}, tags => [[overnet_authority => $grant{$id}->id]],
+    ));
+    return Overnet::Authority::Delegation->verify_delegated_action_grant(
+      event => $event, grant => $grant{$id}, grant_kind => 14_142, actor_pubkey => $keys{alice}->pubkey_hex,
+      relay_url => $new->{relay_url}, now => $move->{now}, assignment_id => $route->{assignment_id},
+      activation => $activation{$id},
+      ($action->{accepted_at} ? (historical => 1, assignment_id => $first->{id}, trusted_acceptance => {
+        event_id => $event->id, assignment_id => $first->{id}, accepted_at => $action->{accepted_at},
+      }) : ()),
+      %args,
+    );
+  };
+  my $expect = $expected{$move->{id}};
+  is($check->($prior)->{valid}, 0 + $expect->{historically_valid}, 'trusted evidence verifies the old action');
+  is($check->($prior, trusted_acceptance => undef)->{valid}, 0, 'history needs an exact receipt even before expiry');
+  is($check->($prior, assignment_id => $next->{id})->{valid}, 0, 'acceptance is bound to the original assignment');
+  for my $i (0 .. $#{$move->{new_actions}}) {
+    my $action = $move->{new_actions}[$i];
+    is($check->($action)->{valid}, 0 + $expect->{new_actions}[$i]{accepted}, "live $action->{event_id}");
+  }
   return;
 }
 
@@ -614,6 +722,7 @@ subtest 'real signed records and wire validation'                             =>
 subtest 'request types, identity, and IRC binding constraints'                => \&_test_requests;
 subtest 'endpoint canonicalization and explicit local exceptions'             => \&_test_endpoints;
 subtest 'commits validate request references, authorization, and transitions' => \&_test_histories;
+subtest 'transfer protects history and separates live grants from old evidence' => \&_test_transfer;
 subtest 'resolution specification vectors use complete signed wire events'    => \&_test_spec_resolution;
 subtest 'proof boundaries and unrelated adversarial evidence'                 => \&_test_proofs;
 subtest 'lookup replay, persistence, restart, and storage failure'            => \&_test_persistence;

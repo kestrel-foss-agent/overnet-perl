@@ -38,6 +38,32 @@ sub _ids {
   return [sort map { $_->id } @{$store->all_events || []}];
 }
 
+subtest 'assignment evidence is local, immutable and survives file compaction' => sub {
+  my $path = tempdir(CLEANUP => 1) . '/authority.json';
+  my $store = Overnet::Relay::Store::File->new(path => $path);
+  my $event = _event();
+  my $assignment_id = 'a' x 64;
+  for my $args ([undef, $assignment_id], [20, []], [20, 'bad'], ['bad', $assignment_id], [{}, undef]) {
+    like dies { $store->store($event, @{$args}) }, qr/Invalid acceptance/, 'invalid local evidence refused';
+  }
+  ok !-f $path, 'invalid evidence never appended';
+  ok $store->store($event, 20, $assignment_id), 'record acceptance under assignment';
+  my $receipt = {event_id => $event->id, accepted_at => 20, assignment_id => $assignment_id};
+  $store->acceptance_for($event->id)->{assignment_id} = 'c' x 64;
+  ok !$store->store($event, 30, 'b' x 64), 'duplicate cannot replace admission evidence';
+  is $store->acceptance_for($event->id), $receipt, 'stored receipt is independent of caller changes';
+  $store = Overnet::Relay::Store::File->new(path => $path);
+  is $store->acceptance_for($event->id), $receipt, 'original receipt after replay';
+  $store->store(_event(content => 'force rewrite'), 21);
+  $store = Overnet::Relay::Store::File->new(path => $path);
+  is $store->acceptance_for($event->id), $receipt, 'original receipt after compaction';
+  $store->delete_by_id($event->id);
+  $store->store($event, 40);
+  is $store->acceptance_for($event->id), {event_id => $event->id, accepted_at => 40}, 'no stale assignment';
+  $store->clear;
+  ok !$store->acceptance_for($event->id), 'clear removes evidence';
+};
+
 subtest 'appends one record per store instead of rewriting the whole file' => sub {
   my $dir   = tempdir(CLEANUP => 1);
   my $path  = "$dir/store.json";
@@ -376,6 +402,47 @@ subtest 'periodic compaction failure poisons the store without losing its durabl
     'reopening recovers both records already appended durably';
 };
 
+subtest 'new stores and backups limit access even under a permissive umask' => sub {
+  my $dir = tempdir(CLEANUP => 1);
+  my $source = "$dir/state/source.jsonl";
+  my $backup = "$dir/archive/backup.jsonl";
+  my $mask = umask 0000;
+  my $missing = dies { Overnet::Relay::Store::File->new(path => $source, require_complete => 1) };
+  like $missing, qr/Missing relay store/, 'an absent backup is not an empty store';
+  my $event = _event();
+  my $store = Overnet::Relay::Store::File->new(path => $source);
+  $store->store($event, 1234, 'd' x 64);
+  umask $mask;
+  is ((stat $source)[2] & 0777, 0600, 'owner-only source');
+  is ((stat "$dir/state")[2] & 0777, 0700, 'private new store directory');
+  my $script = "$FindBin::Bin/../bin/overnet-relay-backup.pl";
+  my $run = sub {
+    open my $pipe, '-|', 'sh', '-c', 'umask 000; exec "$@" 2>&1', 'sh', $^X, $script,
+      '--source-store-file', $source, '--backup-file', $backup or die "backup: $!";
+    my $output = do { local $/ = undef; <$pipe> };
+    return [close($pipe) ? 1 : 0, $output];
+  };
+  is $run->(), [1, "$backup\n"], 'backup succeeds';
+  is ((stat $backup)[2] & 0777, 0600, 'new backup does not inherit loose umask');
+  is ((stat "$dir/archive")[2] & 0777, 0700, 'private new archive directory');
+  my $saved = Overnet::Relay::Store::File->new(path => $backup, require_complete => 1);
+  is $saved->acceptance_for($event->id), $store->acceptance_for($event->id), 'historical receipt preserved';
+  my $original = _lines($backup);
+  open my $broken, '>>:raw', $source or die $!;
+  print {$broken} '["+",{"torn' or die $!;
+  close $broken or die $!;
+  like dies { Overnet::Relay::Store::File->new(path => $source, require_complete => 1) }, qr/Invalid relay store/,
+    'strict replay rejects a torn tail';
+  is $run->()->[0], 0, 'backup refuses interrupted append';
+  is _lines($backup), $original, 'torn snapshot cannot replace a good backup';
+  open my $forged, '>:raw', $source or die $!;
+  print {$forged} $JSON->encode(['+', {%{$event->to_hash}, content => 'changed'}]) . "\n" or die $!;
+  close $forged or die $!;
+  is $run->()->[0], 0, 'a malformed signature or hash blocks replacement';
+  is _lines($backup), $original, 'previous backup remains usable';
+  is [glob "$dir/archive/.overnet-backup-*"], [], 'staged failures cleaned up';
+};
+
 subtest 'backup write failure preserves the previous file' => sub {
   plan skip_all => 'the injected file-size limit uses the Linux shell' if $^O ne 'linux';
   my $dir = tempdir(CLEANUP => 1);
@@ -403,7 +470,7 @@ subtest 'backup write failure preserves the previous file' => sub {
   ok close($normal), 'a normal backup succeeds';
   is _lines($backup), _lines($source), 'the replacement contains the complete source';
   my $backup_mode = (stat $backup)[2] & 0777;
-  is $backup_mode, 0640, 'the replacement keeps the backup mode';
+  is $backup_mode, 0600, 'replacement removes preexisting group access';
   is _ids(Overnet::Relay::Store::File->new(path => $backup)), [$fresh->id], 'the new event is readable';
 
   my $link = "$dir/linked.jsonl";

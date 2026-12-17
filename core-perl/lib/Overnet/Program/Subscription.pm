@@ -7,9 +7,10 @@ use Net::Nostr::Event;
 
 our $VERSION = '0.001';
 
-has session_id      => (is => 'ro');
-has subscription_id => (is => 'ro');
-has query           => (is => 'ro', reader => '_query');
+has session_id            => (is => 'ro');
+has subscription_id       => (is => 'ro');
+has query                 => (is => 'ro', reader => '_query');
+has read_private_messages => (is => 'ro', reader => '_read_private_messages');
 
 no Moo;
 
@@ -32,9 +33,10 @@ sub BUILDARGS {
   }
 
   return {
-    session_id      => $session_id,
-    subscription_id => $subscription_id,
-    query           => {%{$query}},
+    session_id            => $session_id,
+    subscription_id       => $subscription_id,
+    query                 => {%{$query}},
+    read_private_messages => $args{read_private_messages} ? 1 : 0,
   };
 }
 
@@ -48,6 +50,14 @@ sub _constructor_args_hash {
 sub query {
   my ($self) = @_;
   return {%{$self->{query}}};
+}
+
+sub may_receive_private_message {
+  my ($self, $emitter) = @_;
+
+  # Only a live notification has an emitter. A later session must never
+  # inherit private history by reusing a former session's identifier.
+  return $self->{read_private_messages} || (defined $emitter && $emitter eq $self->{session_id});
 }
 
 sub matches {
@@ -189,6 +199,10 @@ Public API entry point.
 =head2 query
 
 Public API entry point.
+
+=head2 may_receive_private_message
+
+Checks the host's private-message grant or a live echo to the emitting session.
 
 =head2 matches
 

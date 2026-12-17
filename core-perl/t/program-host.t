@@ -64,6 +64,7 @@ subtest 'pump polls child pipes even when notification flush exceeds budget' => 
 
 subtest 'host supervises a real child program over stdio' => sub {
   my $host = Overnet::Program::Host->new(
+    record_transcript => 1,
     command      => [$^X, $happy_program],
     runtime_args => {
       config => {
@@ -108,6 +109,8 @@ subtest 'host supervises a real child program over stdio' => sub {
   );
 
   my $transcript = $host->transcript;
+  ok !grep({ my %fields = %{$_->{message}}; delete @fields{qw(type method)}; keys %fields } @{$transcript}),
+    'opt-in transcript omits request IDs, parameters, results and notification bodies';
   ok _method_seen($transcript, 'to_program',   'request', 'runtime.init'), 'transcript includes runtime.init';
   ok _method_seen($transcript, 'from_program', 'request', 'config.get'), 'transcript includes child config.get request';
   ok _method_seen($transcript, 'from_program', 'request', 'timers.schedule'),
@@ -125,6 +128,21 @@ subtest 'host supervises a real child program over stdio' => sub {
 
   $transcript = $host->transcript;
   ok _method_seen($transcript, 'to_program', 'request', 'runtime.shutdown'), 'transcript includes runtime.shutdown';
+};
+
+subtest 'transcripts only keep recognized protocol metadata' => sub {
+  my $host = Overnet::Program::Host->new(command => [$^X, $happy_program], record_transcript => 1);
+  my $reply = Overnet::Program::Protocol::build_response_ok(id => 'private-id');
+  for my $message (
+    {type => 'private-type'},
+    {type => 'request', id => 'private-id', method => 'private-method'},
+    {%{$reply}, method => 'private-extra-field'},
+  ) {
+    my $frame = $host->protocol->encode_message($message);
+    ok dies { $host->_process_stdout_chunk($frame) }, 'unexpected message rejected before hello';
+  }
+  is [map { $_->{message} } @{$host->transcript}], [{}, {}, {type => 'response'}],
+    'invalid types, unknown methods and extra fields on responses are omitted';
 };
 
 subtest 'host surfaces child protocol framing errors' => sub {
@@ -200,6 +218,7 @@ subtest 'host includes child diagnostics when stdout closes unexpectedly' => sub
 
 subtest 'host sends runtime.fatal on handshake version mismatch before terminating the session' => sub {
   my $host = Overnet::Program::Host->new(
+    record_transcript => 1,
     command                     => [$^X, $version_mismatch_program],
     supported_protocol_versions => ['0.1'],
     startup_timeout_ms          => 200,
@@ -293,6 +312,7 @@ subtest 'host lifecycle guards and termination' => sub {
     shutdown_timeout_ms => 5_000,
   );
   $host->start;
+  is $host->transcript, [], 'a running host collects no protocol transcript by default';
   like(dies { $host->start }, qr/host process already started/, 'a running host refuses to restart');
   like(dies { $host->pump_until(condition => 'junk') },
     qr/condition must be a code reference/, 'pump_until requires a code condition');
@@ -435,6 +455,10 @@ subtest 'host accepts explicit timeouts and pre-start helpers' => sub {
   );
   ok(lives { $fresh->_reap_child }, 'reaping before start is a no-op');
   ok(lives { $fresh->_release_runtime_resources }, 'releasing before start is a no-op');
+  like dies {
+    Overnet::Program::Host->new(command => [$^X, $happy_program],
+      runtime => $fresh->runtime, instance_id => $fresh->instance->instance_id)
+  }, qr/instance_id already in use/, 'pre-start cleanup cannot surrender a live reservation';
 
   $fresh->start(timeout_ms => 5_000);
   is($fresh->current_state, 'ready', 'an explicit start timeout is honored');
@@ -444,12 +468,15 @@ subtest 'host accepts explicit timeouts and pre-start helpers' => sub {
   );
   my $shutdown = $fresh->request_shutdown(timeout_ms => 5_000);
   is($shutdown->{state}, 'shutdown_complete', 'an explicit shutdown timeout is honored');
+  ok !defined $fresh->{child_err}, 'shutdown reads stderr through EOF even if waitpid wins the race';
+  like $fresh->stderr_output, qr/fixture done\n\z/, 'the final line is available without a second pump';
 };
 
 subtest 'a framing error after readiness revokes live secret handles immediately' => sub {
   my $host = Overnet::Program::Host->new(
     command => [$^X, $happy_program], permissions => ['config.read', 'timers.write'],
-    runtime_args => {secrets => {token => 'secret'}}, startup_timeout_ms => 1_000,
+    runtime_args => {secrets => {token => 'secret'},
+      secret_policies => {token => {allowed_program_ids => ['fixture.host.program']}}}, startup_timeout_ms => 1_000,
   );
   $host->start;
   my $issued = $host->runtime->issue_secret_handle(session_id => $host->instance->instance_id,

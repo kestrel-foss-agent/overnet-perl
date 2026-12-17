@@ -56,6 +56,7 @@ GetOptions(
   'max-negentropy-sessions=i' => \$opt{max_negentropy_sessions},
   'max-filters=i'             => \$opt{max_filters},
   'max-limit=i'               => \$opt{max_limit},
+  'max-events=i'              => \$opt{max_events},
   'max-subscriptions=i'       => \$opt{max_subscriptions},
   'max-message-length=i'      => \$opt{max_message_length},
   'max-content-length=i'      => \$opt{max_content_length},
@@ -270,6 +271,7 @@ Usage: overnet-relay.pl [options]
   --max-negentropy-sessions N
   --max-filters N
   --max-limit N
+  --max-events N             maximum retained events (volunteer-basic default 10000)
   --max-subscriptions N
   --max-message-length N
   --max-content-length N

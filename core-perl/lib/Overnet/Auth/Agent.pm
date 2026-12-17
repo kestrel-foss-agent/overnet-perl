@@ -5,6 +5,7 @@ use Moo;
 use English qw(-no_match_vars);
 
 use B            ();
+use Crypt::PRNG  qw(random_bytes);
 use JSON         ();
 use List::Util   qw(any);
 use Time::HiRes  qw(time);
@@ -22,7 +23,6 @@ has service_pins                 => (is => 'rw',   accessor => '_service_pins');
 has sessions                     => (is => 'rw',   accessor => '_sessions');
 has state_writer                 => (is => 'ro',   reader   => '_state_writer');
 has next_policy_id               => (is => 'rw',   accessor => '_next_policy_id_value');
-has next_session_id              => (is => 'rw',   accessor => '_next_session_id_value');
 has allow_unattended_autoapprove => (is => 'ro',   reader   => '_allow_unattended_autoapprove');
 has clock                        => (is => 'ro',   reader   => '_clock');
 has bus                          => (is => 'lazy', init_arg => undef);
@@ -42,7 +42,6 @@ sub BUILDARGS {
     state_writer                 => $args{state_writer},
     clock                        => $args{clock} || sub { int(time()) },
     next_policy_id               => 1,
-    next_session_id              => 1,
     allow_unattended_autoapprove => $args{allow_unattended_autoapprove} ? 1 : 0,
   };
 
@@ -51,11 +50,20 @@ sub BUILDARGS {
       next;
     }
     my $identity_id = $identity->{identity_id};
-    if (!(defined $identity_id && !ref($identity_id) && length($identity_id))) {
+    if (!_non_empty_string($identity_id)) {
       next;
     }
 
+    die "duplicate identity_id\n" if exists $state->{identities}{$identity_id};
     my %stored = %{$identity};
+    if (exists $identity->{allowed_program_ids}) {
+      my $programs = $identity->{allowed_program_ids};
+      die "invalid allowed_program_ids\n" if ref($programs) ne 'ARRAY' || any { !_non_empty_string($_) } @{$programs};
+      $stored{allowed_program_ids} = [@{$programs}];
+    }
+    if (ref($identity->{public_identity}) eq 'HASH') {
+      $stored{public_identity} = {%{$identity->{public_identity}}};
+    }
     $state->{identities}{$identity_id} = \%stored;
     push @{$state->{identity_order}}, $identity_id;
   }
@@ -70,10 +78,8 @@ sub BUILDARGS {
     if (!(defined $handle)) {
       next;
     }
-    $state->{sessions}{$handle} = {%{$session}, session_handle => {%{$session->{session_handle} || {}}},};
-    while (exists $state->{sessions}{'sess-' . $state->{next_session_id}}) {
-      $state->{next_session_id}++;
-    }
+    die "duplicate session handle\n" if exists $state->{sessions}{$handle};
+    $state->{sessions}{$handle} = _clone_hash($session);
   }
 
   return $state;
@@ -87,6 +93,13 @@ sub _load_trust_state {
     die "invalid stored auth policy\n" if !$stored;
 
     my $policy_id = _policy_id_value($policy->{policy_id});
+
+    # Only a new, explicitly configured policy can take its initial binding
+    # from configuration. Never guess the key behind a remembered approval.
+    $stored->{identity_pubkey} = $policy->{identity_pubkey};
+    if (!$args->{restoring_state} && !exists $policy->{policy_id} && !exists $policy->{identity_pubkey}) {
+      $stored->{identity_pubkey} = _identity_pubkey($state->{identities}{$stored->{identity_id}});
+    }
     if (!(defined $policy_id)) {
       $policy_id = _next_policy_id($state);
     }
@@ -240,12 +253,36 @@ sub _dispatch_agent_info {
   };
 }
 
+sub _identity_available {
+  my ($identity, $caller) = @_;
+  return 0 if !$identity;
+  return 1 if $caller->{admin};
+  return 0 if !_non_empty_string($caller->{program_id});
+  return 1 if !exists $identity->{allowed_program_ids};
+  return any { $_ eq $caller->{program_id} } @{$identity->{allowed_program_ids}};
+}
+
+sub _identity_pubkey {
+  my ($identity) = @_;
+  my $public = $identity && $identity->{public_identity};
+  return if ref($public) ne 'HASH' || ($public->{scheme} // q{}) ne 'nostr.pubkey';
+  my $key = $public->{value};
+  return _non_empty_string($key) && $key =~ /\A[0-9a-f]{64}\z/mxs ? $key : undef;
+}
+
+sub _bound_to_identity {
+  my ($decision, $identity) = @_;
+  my $key = _identity_pubkey($identity);
+  return defined($key) && _non_empty_string($decision->{identity_pubkey}) && $key eq $decision->{identity_pubkey};
+}
+
 sub _dispatch_identities_list {
-  my ($self, $request) = @_;
+  my ($self, $request, $caller) = @_;
 
   my @identities;
   for my $identity_id (@{$self->{identity_order}}) {
-    my $identity   = $self->{identities}{$identity_id} || {};
+    my $identity = $self->{identities}{$identity_id} || {};
+    next if !_identity_available($identity, $caller);
     my %descriptor = (
       identity_id     => $identity_id,
       public_identity => _clone_hash($identity->{public_identity}),
@@ -277,6 +314,7 @@ sub _dispatch_policies_grant {
 
   my $stored = _normalize_policy_input($params->{policy})
     or CORE::die {code => 'protocol.invalid_params', message => 'policy must be a valid policy object'};
+  $stored->{identity_pubkey} = _identity_pubkey($self->{identities}{$stored->{identity_id}});
 
   my ($policy, $persist_error) = $self->_persist_mutation(
     sub {
@@ -308,7 +346,7 @@ sub _dispatch_policies_revoke {
 
   my ($revoked, $persist_error) = $self->_persist_mutation(
     sub {
-      $self->{policies} = [grep { (($_->{policy_id} || q{}) ne $policy_id) } @{$self->{policies}}];
+      $self->{policies} = [grep { (($_->{policy_id} // q{}) ne $policy_id) } @{$self->{policies}}];
       return 1;
     }
   );
@@ -390,21 +428,35 @@ sub _dispatch_service_pins_forget {
   return {locator => $locator,};
 }
 
+sub _program_owns_session {
+  my ($session, $caller) = @_;
+  return _non_empty_string($session->{program_id}) && $session->{program_id} eq $caller->{program_id};
+}
+
+sub _session_visible {
+  my ($self, $session, $caller) = @_;
+  return 1 if $caller->{admin};
+  return 0 if !_program_owns_session($session, $caller);
+  return 0 if !_non_empty_string($session->{identity_id});
+  my $identity = $self->{identities}{$session->{identity_id}};
+  return _identity_available($identity, $caller) && _bound_to_identity($session, $identity);
+}
+
 sub _dispatch_sessions_list {
   my ($self, $request, $caller) = @_;
 
   return {
     sessions => [
       map  { _session_descriptor($self->{sessions}{$_}) }
-      grep { $caller->{admin} || (($self->{sessions}{$_}{program_id} || q{}) eq $caller->{program_id}) }
+      grep { $self->_session_visible($self->{sessions}{$_}, $caller) }
       sort keys %{$self->{sessions}}
     ],
   };
 }
 
 sub _dispatch_authorize {
-  my ($self,    $request)       = @_;
-  my ($context, $context_error) = $self->_authorize_context($request->{params});
+  my ($self, $request, $caller) = @_;
+  my ($context, $context_error) = $self->_authorize_context($request->{params}, $caller);
   if (!($context)) {
     CORE::die {code => $context_error->[0], message => $context_error->[1]};
   }
@@ -440,7 +492,7 @@ sub _dispatch_authorize {
 }
 
 sub _authorize_context {
-  my ($self, $params) = @_;
+  my ($self, $params, $caller) = @_;
   if (!(ref($params) eq 'HASH')) {
     return (undef, ['protocol.invalid_params', 'params must be an object']);
   }
@@ -448,7 +500,7 @@ sub _authorize_context {
   if ($error) {
     return (undef, $error);
   }
-  my ($identity, $identity_error) = $self->_resolve_identity($params->{identity_id});
+  my ($identity, $identity_error) = $self->_resolve_identity($params->{identity_id}, $caller);
   if (!($identity)) {
     return (undef, $identity_error);
   }
@@ -588,21 +640,30 @@ sub _authorize_artifacts {
 
 sub _persist_authorized_session {
   my ($self, $context, $service_pin_state) = @_;
+
+  # A restart with gaps in saved sessions must not reassign a revoked handle.
+  my $id = 'sess-' . unpack('H*', random_bytes(16));
+  return (undef, ['auth.internal_failure', 'Unable to allocate a unique session handle'])
+    if exists $self->{sessions}{$id};
+
   return $self->_persist_mutation(
     sub {
       if ($service_pin_state eq 'first_contact') {
         $self->_pin_service_identity($context->{service});
       }
-      return $self->_store_session(
-        identity_id => $context->{identity}{identity_id},
-        program_id  => $context->{program_id},
-        service     => _clone_hash($context->{service}),
-        scope       => $context->{scope},
-        action      => $context->{action},
-        renewable   => 1,
-        expires_at  => $context->{expires_at},
-        artifacts   => [map { _clone_hash($_) } @{$context->{artifacts}}],
-      );
+      $self->{sessions}{$id} = {
+        session_handle  => {id => $id},
+        identity_id     => $context->{identity}{identity_id},
+        identity_pubkey => _identity_pubkey($context->{identity}),
+        program_id      => $context->{program_id},
+        service         => _clone_hash($context->{service}),
+        scope           => $context->{scope},
+        action          => $context->{action},
+        renewable       => 1,
+        expires_at      => $context->{expires_at},
+        artifacts       => [map { _clone_hash($_) } @{$context->{artifacts}}],
+      };
+      return {id => $id};
     }
   );
 }
@@ -643,11 +704,17 @@ sub _dispatch_renew {
   if (!($session->{renewable})) {
     CORE::die {code => 'auth.policy_denied', message => 'session is not renewable'};
   }
+  if (!_non_empty_string($session->{identity_id})) {
+    CORE::die {code => 'auth.policy_denied', message => 'session has no bound identity'};
+  }
 
   my ($identity, $identity_error) =
-    $self->_resolve_identity($session->{identity_id});
+    $self->_resolve_identity($session->{identity_id}, $caller);
   if (!($identity)) {
     CORE::die {code => $identity_error->[0], message => $identity_error->[1]};
+  }
+  if (!_bound_to_identity($session, $identity)) {
+    CORE::die {code => 'auth.policy_denied', message => 'session is not bound to the current identity key'};
   }
 
   my ($service_pin_state, $service_error) =
@@ -676,6 +743,7 @@ sub _dispatch_renew {
       scope     => $session->{scope},
       challenge => $params->{challenge},
       artifact  => $artifact,
+      renewal   => 1,
     );
     if (!($built)) {
       CORE::die {code => $artifact_error->[0], message => $artifact_error->[1]};
@@ -723,7 +791,7 @@ sub _dispatch_revoke {
 
 sub _require_session_owner {
   my ($session, $caller) = @_;
-  if (!$caller->{admin} && (($session->{program_id} || q{}) ne ($caller->{program_id} || q{}))) {
+  if (!$caller->{admin} && !_program_owns_session($session, $caller)) {
     CORE::die {code => 'auth.policy_denied', message => 'session belongs to another program'};
   }
   return;
@@ -739,19 +807,21 @@ sub _now {
 }
 
 sub _resolve_identity {
-  my ($self, $identity_id) = @_;
+  my ($self, $identity_id, $caller) = @_;
 
   if (defined $identity_id && !ref($identity_id) && length($identity_id)) {
-    my $identity = $self->{identities}{$identity_id}
+    my $identity = $self->{identities}{$identity_id};
+    _identity_available($identity, $caller)
       or return (undef, ['auth.unknown_identity', "unknown identity_id: $identity_id"]);
     return ($identity, undef);
   }
 
-  if (!(@{$self->{identity_order}} == 1)) {
+  my @available = grep { _identity_available($self->{identities}{$_}, $caller) } @{$self->{identity_order}};
+  if (@available != 1) {
     return (undef, ['auth.identity_required', 'identity_id is required']);
   }
 
-  my $default_id = $self->{identity_order}[0];
+  my $default_id = $available[0];
   return ($self->{identities}{$default_id}, undef);
 }
 
@@ -762,6 +832,7 @@ sub _policy_matches {
     if (!(_policy_base_matches($policy, \%args))) {
       next;
     }
+    next if !_bound_to_identity($policy, $self->{identities}{$args{identity_id}});
     if (_policy_service_matches($policy, $args{service})) {
       return 1;
     }
@@ -773,7 +844,7 @@ sub _policy_matches {
 sub _policy_base_matches {
   my ($policy, $args) = @_;
   for my $field (qw(identity_id program_id scope action)) {
-    if (!(($policy->{$field} || q{}) eq ($args->{$field} || q{}))) {
+    if (!(($policy->{$field} // q{}) eq ($args->{$field} // q{}))) {
       return 0;
     }
   }
@@ -1000,21 +1071,19 @@ sub _persist_mutation {
 sub _mutable_state_snapshot {
   my ($self) = @_;
   return {
-    policies        => _clone_hash($self->{policies}),
-    service_pins    => _clone_hash($self->{service_pins}),
-    sessions        => _clone_hash($self->{sessions}),
-    next_policy_id  => $self->{next_policy_id},
-    next_session_id => $self->{next_session_id},
+    policies       => _clone_hash($self->{policies}),
+    service_pins   => _clone_hash($self->{service_pins}),
+    sessions       => _clone_hash($self->{sessions}),
+    next_policy_id => $self->{next_policy_id},
   };
 }
 
 sub _restore_mutable_state_snapshot {
   my ($self, $snapshot) = @_;
-  $self->{policies}        = _clone_hash($snapshot->{policies})     || [];
-  $self->{service_pins}    = _clone_hash($snapshot->{service_pins}) || {};
-  $self->{sessions}        = _clone_hash($snapshot->{sessions})     || {};
-  $self->{next_policy_id}  = $snapshot->{next_policy_id};
-  $self->{next_session_id} = $snapshot->{next_session_id};
+  $self->{policies}       = _clone_hash($snapshot->{policies})     || [];
+  $self->{service_pins}   = _clone_hash($snapshot->{service_pins}) || {};
+  $self->{sessions}       = _clone_hash($snapshot->{sessions})     || {};
+  $self->{next_policy_id} = $snapshot->{next_policy_id};
   return 1;
 }
 
@@ -1100,6 +1169,7 @@ sub _build_artifact {
     scope      => $args{scope},
     challenge  => $args{challenge},
     params     => $params,
+    renewal    => $args{renewal},
   );
   if (!($event)) {
     return (undef, $event_error);
@@ -1187,24 +1257,22 @@ sub _validate_auth_artifact {
     return ['protocol.invalid_params', 'session.authenticate requires kind 22242 nostr.event artifact'];
   }
   my %tags = _first_tag_values($args{params}{tags});
-  return _validate_auth_tags(\%tags, $args{scope}, $args{challenge}{value});
+  return _validate_auth_tags(\%tags, $args{scope}, $args{challenge}{value}, $args{renewal});
 }
 
 sub _has_challenge_value {
   my ($challenge) = @_;
-  return
-       ref($challenge) eq 'HASH'
-    && defined($challenge->{value})
-    && !ref($challenge->{value})
-    && length($challenge->{value}) ? 1 : 0;
+  return ref($challenge) eq 'HASH' && _non_empty_string($challenge->{value});
 }
 
 sub _validate_auth_tags {
-  my ($tags, $scope, $challenge) = @_;
+  my ($tags, $scope, $challenge, $renewal) = @_;
   if (!(defined($tags->{relay}) && $tags->{relay} eq $scope)) {
     return ['protocol.invalid_params', 'auth event relay tag must match the requested scope'];
   }
-  if (!(defined($tags->{challenge}) && $tags->{challenge} eq $challenge)) {
+
+  # On renewal the saved template contains the previous challenge. Sign the new one.
+  if (!_non_empty_string($tags->{challenge}) || (!$renewal && $tags->{challenge} ne $challenge)) {
     return ['protocol.invalid_params', 'auth event challenge tag must match the requested challenge'];
   }
   return;
@@ -1272,16 +1340,6 @@ sub _validate_delegation_tags {
   return;
 }
 
-sub _store_session {
-  my ($self, %args) = @_;
-  my $id     = 'sess-' . $self->{next_session_id}++;
-  my $handle = {id => $id};
-
-  $self->{sessions}{$id} = {%args, session_handle => _clone_hash($handle),};
-
-  return $handle;
-}
-
 sub _identity_signing_key {
   my ($identity) = @_;
   my ($backend, $backend_error) = _identity_backend($identity);
@@ -1343,12 +1401,6 @@ sub _first_tag_values {
 
 sub _clone_hash {
   my ($value) = @_;
-  if (!(defined $value)) {
-    return $value;
-  }
-  if (!(ref($value))) {
-    return $value;
-  }
 
   if (ref($value) eq 'HASH') {
     return {
@@ -1361,7 +1413,7 @@ sub _clone_hash {
     return [map { _clone_hash($_) } @{$value}];
   }
 
-  return "$value";
+  return $value;
 }
 
 sub _sorted_list {
@@ -1461,16 +1513,18 @@ Public API entry point.
 =head2 dispatch
 
 C<dispatch($request, caller =E<gt> {program_id =E<gt> $id, admin =E<gt> $bool})>
-accepts caller context only from the trusted embedding host. Request fields do
-not supply that context. Without a bound identity the agent allows discovery
-but refuses signing, remembered approvals and session operations. Administration
-requires C<admin>; sessions are otherwise restricted to C<program_id>.
+accepts caller context only from the trusted embedding host. Unverified
+callers can discover agent capabilities and receive an empty identity list.
+Each identity's optional C<allowed_program_ids> controls which verified
+programs may discover or use it. Administration requires C<admin>. Other
+callers can list only their own sessions for available identities.
 
 The host must establish these facts independently of the request. The default
 native socket daemon has no platform program-identity resolver and therefore
 cannot sign or administer policy until one is provided by its trusted host.
 Local renewal handles expire after at most five minutes and never outlive a
-requested delegation. Legacy persisted sessions without expiry cannot renew.
+requested delegation. A stored approval or session must match the configured
+public key as well as the local identity ID. Renewals also require an expiry.
 
 =head1 DIAGNOSTICS
 

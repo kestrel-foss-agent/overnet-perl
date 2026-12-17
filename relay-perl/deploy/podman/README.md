@@ -50,7 +50,8 @@ rather than either tag, remains the immutable deployment identity.
 
 The units set `Pull=missing`, so restarting a service does not silently replace
 an image already present on the host. Pull and inspect an update explicitly
-before restarting the service.
+before restarting the service. Check that the generic relay image supports
+`--max-events` before installing the updated unit.
 
 ### Software bill of materials
 
@@ -225,6 +226,7 @@ Commonly adjusted arguments:
 | Argument | Meaning |
 | --- | --- |
 | `--relay-profile` | Relay capability profile (default `volunteer-basic`). |
+| `--max-events` | Retained event count. The supplied unit sets 10,000. Writes requiring another slot return `unavailable` at capacity. |
 | `--max-connections-per-ip` | Per-IP connection cap. |
 | `--event-rate-limit` | Publish rate limit as `COUNT/SECONDS`. |
 | `--service-policy NAME=VALUE` | Per-operation access policy (`publish`, `query`, `subscribe`, `sync`, `object_read`). |
@@ -244,8 +246,11 @@ it up:
 podman volume inspect overnet-relay-store
 ```
 
-The `overnet-relay-backup.pl` and `overnet-relay-sync.pl` tools in `bin/`
-operate on this store for backups and relay-to-relay replication.
+Reserve extra space for log compaction. The event limit preserves existing
+records even when lowered. `overnet-relay-backup.pl` creates an owner-only
+plaintext copy in trusted storage. Pause writes for a consistent snapshot.
+See the [replication and recovery notes](../../README.md#replication-and-recovery)
+before restoring a backup or sharing inventory with a peer.
 
 ## Public exposure
 
@@ -270,13 +275,18 @@ systemctl --user start overnet-authority-relay
 
 It listens on `127.0.0.1:7448` by default, on its own
 `overnet-authority-relay-store` volume, so it can run alongside a generic relay.
-Two settings on its `Exec=` line matter for correctness:
+Check the following settings on its `Exec=` line before starting the authority.
 
 - `--relay-url` participates in authorization (delegation grants reference it).
   Set it to the public `wss://` URL that IRC servers and clients actually use.
-- `--snapshot-pubkey <64-hex>` (repeatable) authorizes group-metadata snapshot
-  signers. **By default none is trusted, so every `39xxx` snapshot is rejected**
-  until you add one — this is the safe default, not a misconfiguration.
+- `--snapshot-pubkey <64-hex>` (repeatable) authorizes snapshot signers.
+  The default trusts none. A user with a valid delegation can still publish
+  kind `39000` metadata under the group's creation and operator rules.
+- The unit leaves eviction off. To limit ordinary content, add
+  `--max-content-events 10000` or choose another positive count. The next
+  ordinary publication can evict older content above that limit, including
+  records already in the volume. Budget separately for grants, controls and
+  snapshots, which the relay keeps as authority evidence.
 
 Point an IRC server at it with `--authority-relay-url ws://<host>:7448` (see
 `irc-server/deploy/podman/`).

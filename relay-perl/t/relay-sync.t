@@ -17,9 +17,11 @@ my $author = Net::Nostr::Key->new;
 
 {
 
-  package _MethodlessRelay;
+  package _LegacyRelay;
 
   sub new { return bless {}, shift; }
+  sub store { die 'the raw store must not be used for sync' }
+  sub accept_synced_event { return {accepted => 1, stored => 1} }
 }
 
 {
@@ -61,6 +63,7 @@ sub _overnet_event {
       ['t',           'chat.message'],
       ['o',           'chat.channel'],
       ['d',           $object_id],
+      ($args{protected} ? (['-']) : ()),
     ],
     content => $JSON->encode(
       {
@@ -94,9 +97,9 @@ subtest 'constructor validates its arguments' => sub {
     'odd argument lists are rejected';
   like dies { Overnet::Relay::Sync->new() },
     qr/local_relay\ or\ local_url\ is\ required/mx, 'a local side is required';
-  like dies { Overnet::Relay::Sync->new(local_relay => _MethodlessRelay->new) },
-    qr/local_relay\ must\ support\ store\ and\ accept_synced_event/mx,
-    'incapable local relays are rejected';
+  like dies { Overnet::Relay::Sync->new(local_relay => _LegacyRelay->new) },
+    qr/local_relay\ must\ support\ sync_seed_events\ and\ accept_synced_event/mx,
+    'a raw store and an ingestion method cannot replace a visibility-checked inventory';
   like dies { Overnet::Relay::Sync->new(local_url => q{}) },
     qr/local_relay\ or\ local_url\ is\ required/mx,
     'an empty local_url counts as no local side at all';
@@ -165,6 +168,35 @@ subtest 'sync_once pulls missing events into an in-process local relay' => sub {
   );
   is $noop->{need_ids}, [], 'a repeated sync needs nothing';
   is $noop->{subscription_id}, 'custom-sync', 'a custom subscription id is used';
+};
+
+subtest 'both sync paths reject protected republication before forwarding the payload' => sub {
+  my ($remote, $url) = _started_relay();
+  my $protected = _overnet_event(text => 'author only', protected => 1);
+  my $open = _overnet_event(text => 'replicable');
+  $remote->store->store($_) for ($open, $protected);
+  for my $path (qw(local_relay local_url)) {
+    my @seen;
+    my ($local, $local_url) = _started_relay(on_event => sub { push @seen, $_[0]->id; return (1, q{}) });
+    my $sync = Overnet::Relay::Sync->new($path => ($path eq 'local_url' ? $local_url : $local));
+    my $result = $sync->sync_once(remote_url => $url, filter => $FILTER->());
+    is $result->{stored_ids}, [$open->id], "$path stores ordinary events";
+    is $result->{rejected_ids}, [$protected->id], "$path reports protected event as rejected";
+    is \@seen, [$open->id], "$path never forwards protected event to the publisher";
+    ok !$local->store->get_by_id($protected->id), "$path retained no protected event";
+  }
+};
+
+subtest 'a peer cannot widen the chosen replication filter' => sub {
+  my $event = _overnet_event(text => 'out of scope');
+  my $local = Overnet::Relay->new;
+  my $sync = Overnet::Relay::Sync->new(local_relay => $local);
+  my $result = $sync->_store_fetched_events(
+    local_relay => $local, filter => Net::Nostr::Filter->new(kinds => [37800]),
+    fetched_events => {$event->id => $event}, requested_ids => [$event->id],
+  );
+  is $result->{rejected_ids}, [$event->id], 'valid but out-of-scope event refused';
+  is $local->store->event_count, 0, 'unselected data stays out of the local relay';
 };
 
 subtest 'sync_once through a local relay URL publishes fetched events' => sub {

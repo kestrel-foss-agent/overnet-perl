@@ -62,8 +62,10 @@ sub _order_record {
     || !_matches_scalar($authority, qr/\A.+\z/mxs)) {
     $sequence = undef;
   }
-  my $delegated = _delegated_metadata($data)
-    && !($options->{snapshot_signers} || {})->{$data->{pubkey}};
+  my $delegated =
+       _delegated_metadata($data)
+    && !($options->{snapshot_signers} || {})->{$data->{pubkey}}
+    && !($options->{snapshot_ids}     || {})->{$data->{id}};
   return {
     event      => $event,
     id         => $data->{id},
@@ -422,6 +424,8 @@ section 11.4, collapsing duplicate IDs. Inputs may be event hashes or Nostr
 event objects. The caller must authenticate and authorize history before using
 it; sorting does not establish trust. C<snapshot_signers> identifies configured
 relay snapshot keys when distinguishing delegated metadata from snapshots.
+For history spanning several assignments, pass C<snapshot_ids> with the
+exact verified snapshot event IDs instead of combining the signer sets.
 
 =head2 trusted_snapshot
 

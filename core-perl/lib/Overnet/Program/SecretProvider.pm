@@ -2,6 +2,7 @@ package Overnet::Program::SecretProvider;
 
 use strictures 2;
 use Moo;
+use B           ();
 use Carp        qw(croak);
 use English     qw(-no_match_vars);
 use JSON        ();
@@ -258,7 +259,7 @@ sub revoke_secret_handles_for_session {
     if (!(defined $handle)) {
       next;
     }
-    if (!(($handle->{session_id} || q{}) eq $session_id)) {
+    if (!(($handle->{session_id} // q{}) eq $session_id)) {
       next;
     }
 
@@ -287,7 +288,7 @@ sub rotate_secret {
     if (!(defined $handle)) {
       next;
     }
-    if (!(($handle->{name} || q{}) eq $name)) {
+    if (!(($handle->{name} // q{}) eq $name)) {
       next;
     }
 
@@ -312,53 +313,21 @@ sub rotate_secret {
 sub _may_issue_secret {
   my ($self, %args) = @_;
   my $name = $args{name};
-  if (!(exists $self->{secrets}{$name})) {
-    return 0;
-  }
-
-  my $policy = $self->{secret_policies}{$name} || {};
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_session_ids},
-        value   => $args{session_id},
-      )
-    )
-  ) {
-    return 0;
-  }
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_program_ids},
-        value   => $args{program_id},
-      )
-    )
-  ) {
-    return 0;
-  }
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_purposes},
-        value   => $args{purpose},
-      )
-    )
-  ) {
-    return 0;
-  }
-
-  return 1;
+  return 0 if !exists $self->{secrets}{$name};
+  my $policy = $self->{secret_policies}{$name} or return 0;
+  return 0 if !exists $policy->{allowed_program_ids} && !exists $policy->{allowed_session_ids};
+  return
+       $self->_matches_allowed_list(allowed => $policy->{allowed_session_ids}, value => $args{session_id})
+    && $self->_matches_allowed_list(allowed => $policy->{allowed_program_ids}, value => $args{program_id})
+    && $self->_matches_allowed_list(allowed => $policy->{allowed_purposes},    value => $args{purpose});
 }
 
 sub _may_resolve_secret_handle {
   my ($self, %args) = @_;
   my $handle = $args{handle};
   my $name   = $handle->{name};
-  if (!(exists $self->{secrets}{$name})) {
-    return 0;
-  }
-  if (!(($handle->{session_id} || q{}) eq ($args{session_id} || q{}))) {
+  return 0 if !$self->_may_issue_secret(%args, name => $name);
+  if (!(($handle->{session_id} // q{}) eq ($args{session_id} // q{}))) {
     return 0;
   }
   if (
@@ -373,69 +342,11 @@ sub _may_resolve_secret_handle {
     return 0;
   }
 
-  my $policy = $self->{secret_policies}{$name} || {};
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_session_ids},
-        value   => $args{session_id},
-      )
-    )
-  ) {
-    return 0;
-  }
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_program_ids},
-        value   => $args{program_id},
-      )
-    )
-  ) {
-    return 0;
-  }
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_purposes},
-        value   => $args{purpose},
-      )
-    )
-  ) {
-    return 0;
-  }
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_methods},
-        value   => $args{method},
-      )
-    )
-  ) {
-    return 0;
-  }
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_adapter_ids},
-        value   => $args{adapter_id},
-      )
-    )
-  ) {
-    return 0;
-  }
-  if (
-    !(
-      $self->_matches_allowed_list(
-        allowed => $policy->{allowed_secret_slots},
-        value   => $args{secret_slot},
-      )
-    )
-  ) {
-    return 0;
-  }
-
-  return 1;
+  my $policy = $self->{secret_policies}{$name};
+  return
+       $self->_matches_allowed_list(allowed => $policy->{allowed_methods},      value => $args{method})
+    && $self->_matches_allowed_list(allowed => $policy->{allowed_adapter_ids},  value => $args{adapter_id})
+    && $self->_matches_allowed_list(allowed => $policy->{allowed_secret_slots}, value => $args{secret_slot});
 }
 
 sub _matches_allowed_list {
@@ -599,6 +510,10 @@ sub _validate_secrets {
 
 sub _validate_secret_policies {
   my ($policies) = @_;
+  my %fields = map { $_ => 1 } qw(
+    allowed_session_ids allowed_program_ids allowed_purposes
+    allowed_methods allowed_adapter_ids allowed_secret_slots
+  );
 
   for my $name (sort keys %{$policies}) {
     if (!(defined $name && length($name))) {
@@ -609,20 +524,10 @@ sub _validate_secret_policies {
       croak "secret policy $name must be an object\n";
     }
 
-    for my $field (
-      qw(
-      allowed_session_ids
-      allowed_program_ids
-      allowed_purposes
-      allowed_methods
-      allowed_adapter_ids
-      allowed_secret_slots
-      )
-    ) {
-      if (!(exists $policy->{$field})) {
-        next;
-      }
-      if (!(ref($policy->{$field}) eq 'ARRAY' && !any { !defined || ref || !length } @{$policy->{$field}})) {
+    for my $field (sort keys %{$policy}) {
+      croak "unknown secret policy field: $field\n" if !$fields{$field};
+      if (ref($policy->{$field}) ne 'ARRAY'
+        || any { !defined || ref || !(B::svref_2object(\$_)->FLAGS & B::SVp_POK()) || !length } @{$policy->{$field}}) {
         croak "secret policy $name.$field must be an array of non-empty strings\n";
       }
     }

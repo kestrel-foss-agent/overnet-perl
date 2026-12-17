@@ -2,8 +2,9 @@ package Overnet::Program::Instance;
 
 use strictures 2;
 use Moo;
-use Carp    qw(croak);
-use English qw(-no_match_vars);
+use Carp        qw(croak);
+use Crypt::PRNG qw(random_bytes);
+use English     qw(-no_match_vars);
 use Overnet::CommandBus;
 use Overnet::Program::Protocol;
 use Overnet::Program::Services;
@@ -19,6 +20,7 @@ has config                      => (is => 'ro', reader   => '_config');
 has permissions                 => (is => 'ro', reader   => '_permissions');
 has services                    => (is => 'ro', reader   => '_services');
 has service_handler             => (is => 'ro', reader   => '_service_handler');
+has reservation                 => (is => 'ro', reader   => '_reservation', weak_ref => 1);
 has state                       => (is => 'rw', accessor => '_state');
 has next_request_id             => (is => 'rw', accessor => '_next_request_id');
 has inflight                    => (is => 'rw', accessor => '_inflight');
@@ -36,7 +38,7 @@ sub BUILDARGS {
   my $protocol                    = $args{protocol}                    || Overnet::Program::Protocol->new;
   my $supported_protocol_versions = $args{supported_protocol_versions} || ['0.1'];
   my $program_id                  = $args{program_id};
-  my $instance_id                 = $args{instance_id}        // 'instance-1';
+  my $instance_id                 = $args{instance_id}        // 'instance-' . unpack('H*', random_bytes(16));
   my $runtime_program_id          = $args{runtime_program_id} // 'overnet.runtime';
   my $service_handler             = $args{service_handler};
   my $config                      = _config_from_args(\%args, $service_handler);
@@ -60,9 +62,10 @@ sub BUILDARGS {
     permissions                 => $args{permissions} || [],
     services                    => $args{services}    || {},
     service_handler             => $service_handler,
-    state                       => 'awaiting_hello',
-    next_request_id             => 1,
-    inflight                    => {},
+    ($service_handler ? (reservation => $service_handler->runtime->claim_instance($instance_id)) : ()),
+    state           => 'awaiting_hello',
+    next_request_id => 1,
+    inflight        => {},
   };
 }
 
@@ -99,7 +102,7 @@ sub _validate_new_args {
 
 sub _validate_instance_ids {
   my (%args) = @_;
-  if (!(defined $args{instance_id} && length $args{instance_id})) {
+  if (!(defined $args{instance_id} && !ref($args{instance_id}) && length $args{instance_id})) {
     croak "instance_id is required\n";
   }
   if (!(defined $args{runtime_program_id} && length $args{runtime_program_id})) {
@@ -151,6 +154,24 @@ sub inflight_request_ids {
   return [sort keys %{$self->{inflight}}];
 }
 
+sub _attached_handler {
+  my ($self) = @_;
+  return $self->{reservation} && $self->{service_handler};
+}
+
+sub release_runtime_resources {
+  my ($self) = @_;
+  my $handler = $self->_attached_handler or return;
+  return $handler->runtime->release_session_resources(session_id => $self->{instance_id});
+}
+
+sub DEMOLISH {
+  my ($self, $global_destruction) = @_;
+  return if $global_destruction;
+  $self->release_runtime_resources;
+  return;
+}
+
 sub drain_runtime_notifications {
   my ($self) = @_;
 
@@ -158,7 +179,7 @@ sub drain_runtime_notifications {
     croak "Runtime notifications can only be drained from ready state\n";
   }
 
-  my $handler = $self->{service_handler}
+  my $handler = $self->_attached_handler
     or return [];
   my $runtime = $handler->runtime;
   if (!(defined $runtime)) {
@@ -396,7 +417,7 @@ sub _handle_service_request {
     };
   }
 
-  my $handler = $self->{service_handler}
+  my $handler = $self->_attached_handler
     or return {
     send => Overnet::Program::Protocol::build_response_error(
       id      => $message->{id},
@@ -545,7 +566,7 @@ sub _select_protocol_version {
 
 sub _revoke_secret_handles {
   my ($self) = @_;
-  my $handler = $self->{service_handler}
+  my $handler = $self->_attached_handler
     or return 0;
   my $runtime = $handler->runtime
     or return 0;
@@ -604,6 +625,15 @@ Public API entry point.
 =head2 drain_runtime_notifications
 
 Public API entry point.
+
+=head2 release_runtime_resources
+
+Disconnects this instance from services and releases its instance ID and
+all associated resources. Hosts call it at teardown.
+
+=head2 DEMOLISH
+
+Releases any remaining reservation when the instance is dropped.
 
 =head2 process_program_message
 

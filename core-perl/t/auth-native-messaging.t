@@ -140,7 +140,8 @@ subtest 'public socket cannot authenticate a native host by request content' => 
 subtest 'browser approval signs the shared exchange and leaves no reusable authority' => sub {
   my $client     = $trusted_client;
   my ($listing)  = _native(_frame({type => 'request', id => 'identities', method => 'identities.list'}), $endpoint);
-  my $identities = _decode_frames($listing)->[0]{result}{identities};
+  is _decode_frames($listing)->[0]{result}{identities}, [], 'unverified native clients cannot list identities';
+  my $identities = $client->identities_list->{result}{identities};
   is $identities->[0]{identity_id}, 'test', 'the trusted UI can choose a local identity';
   ok !exists $identities->[0]{backend_config}, 'identity listing contains no secret configuration';
   for my $delegate (0, 1) {

@@ -2,6 +2,7 @@ use strictures 2;
 
 use File::Spec;
 use FindBin;
+use Overnet::Relay::Sync::Config;
 use Test2::V0;
 
 sub _slurp {
@@ -83,10 +84,15 @@ for my $doc (['code canary README', _slurp($code_canary_readme)], ['IRC canary R
   like $text, qr/health/imx,           "$label documents health files or checks";
 }
 
-like _slurp($code_canary_sync_a_config), qr/relay-sync-a-to-b|remote_url|local_url/smx,
-  'sync A->B config example describes the local and remote relay endpoints';
-like _slurp($code_canary_sync_b_config), qr/relay-sync-b-to-a|remote_url|local_url/smx,
-  'sync B->A config example describes the local and remote relay endpoints';
+for my $case ([$code_canary_sync_a_config, 7448, 7449], [$code_canary_sync_b_config, 7449, 7448]) {
+  my ($path, $from, $to) = @{$case};
+  my $config = Overnet::Relay::Sync::Config->load_file($path);
+  is $config->{local_url}, "ws://127.0.0.1:$to", "sync writes to $to";
+  is [map { $_->{remote_url} } @{$config->{peers}}], ["ws://127.0.0.1:$from"], "sync reads only from $from";
+  is $config->{peers}[0]{filter_hash}, {
+    kinds => [7800], '#t' => ['chat.message'], '#o' => ['chat.channel'], '#d' => ['irc:overnet-canary:#relay-test'],
+  }, 'canary sync selects test-channel messages and excludes authority history';
+}
 
 like _slurp($relay_a_env), qr/OVERNET_IRC_AUTHORITY_RELAY_STORE_FILE=/mx,
   'relay A env example exposes a persisted store path';

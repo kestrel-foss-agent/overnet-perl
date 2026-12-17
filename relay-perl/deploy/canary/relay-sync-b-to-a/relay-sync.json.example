@@ -6,7 +6,10 @@
       "remote_url": "ws://127.0.0.1:7449",
       "subscription_id": "relay-sync-b-to-a",
       "filter": {
-        "kinds": [39000, 39001, 39002, 39003, 9000, 9001, 9002, 9009, 9021, 9022]
+        "kinds": [7800],
+        "#t": ["chat.message"],
+        "#o": ["chat.channel"],
+        "#d": ["irc:overnet-canary:#relay-test"]
       }
     }
   ]

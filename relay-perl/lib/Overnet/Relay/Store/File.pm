@@ -7,6 +7,7 @@ extends 'Overnet::Relay::Store';
 
 use Carp           qw(croak);
 use English        qw(-no_match_vars);
+use Fcntl          qw(O_APPEND O_CREAT O_WRONLY);
 use File::Basename qw(dirname);
 use File::Path     qw(make_path);
 use JSON           ();
@@ -31,8 +32,9 @@ has path => (is => 'rw');
 
 around new => sub {
   my ($orig, $class, @args) = @_;
-  my %args = _constructor_args_hash(@args);
-  my $path = delete $args{path};
+  my %args             = _constructor_args_hash(@args);
+  my $path             = delete $args{path};
+  my $require_complete = delete $args{require_complete};
 
   if (!(defined $path && !ref($path) && length($path))) {
     croak 'path is required';
@@ -42,7 +44,7 @@ around new => sub {
   $self->path($path);
   $self->{_records_on_disk} = 0;
   $self->{_needs_rewrite}   = 0;
-  $self->_load_from_disk;
+  $self->_load_from_disk($require_complete);
   return $self;
 };
 
@@ -65,12 +67,18 @@ sub _constructor_args_hash {
   die "constructor arguments must be a hash or hash reference\n";
 }
 
+sub _addition {
+  my ($event, $accepted_at, $assignment_id) = @_;
+  return [q{+}, $event->to_hash, $accepted_at, (defined $assignment_id ? ($assignment_id) : ())];
+}
+
 sub store {
-  my ($self, $event, $accepted_at) = @_;
+  my ($self, $event, $accepted_at, $assignment_id) = @_;
   return 0 if $self->get_by_id($event->id);
-  $self->_persist_record([q{+}, $event->to_hash, $accepted_at]);
+  $self->_check_acceptance($accepted_at, $assignment_id);
+  $self->_persist_record(_addition($event, $accepted_at, $assignment_id));
   local $self->{_storing} = 1;    ## no critic (Variables::ProhibitLocalVars) -- Restore the nested persistence guard on exception.
-  my $stored = Overnet::Relay::Store::store($self, $event, $accepted_at);
+  my $stored = Overnet::Relay::Store::store($self, $event, $accepted_at, $assignment_id);
   $self->_maybe_compact;
   return $stored;
 }
@@ -97,10 +105,11 @@ sub clear {
 }
 
 sub _load_from_disk {
-  my ($self) = @_;
+  my ($self, $require_complete) = @_;
   local $self->{_replaying} = 1;    ## no critic (Variables::ProhibitLocalVars) -- Replay must never append, including nested eviction.
   my $path = $self->{path};
   if (!-e $path) {
+    croak "Missing relay store file $path" if $require_complete;
     return 1;
   }
 
@@ -131,7 +140,7 @@ sub _load_from_disk {
 
       # A torn final line can result from a crash mid-append; tolerate it but
       # treat any earlier undecodable line as genuine corruption.
-      if ($index == $#lines && $raw !~ /\n\z/mxs) {
+      if (!$require_complete && $index == $#lines && $raw !~ /\n\z/mxs) {
         next;
       }
       croak "Invalid relay store file $path: $EVAL_ERROR";
@@ -162,10 +171,7 @@ sub _replay_record {
   }
   if (!ref($tag) && $tag eq q{+} && ref($decoded->[1]) eq 'HASH') {
     Overnet::Core::Nostr::Event->assert_wire_types($decoded->[1]);
-    croak 'Invalid acceptance time'
-      if defined($decoded->[2])
-      && (ref($decoded->[2]) || $decoded->[2] !~ /\A[0-9]+\z/mxs);
-    Overnet::Relay::Store::store($self, Net::Nostr::Event->from_wire($decoded->[1]), $decoded->[2]);
+    Overnet::Relay::Store::store($self, Net::Nostr::Event->from_wire($decoded->[1]), $decoded->[2], $decoded->[3]);
     return 1;
   }
   if (!ref($tag) && $tag eq q{-} && defined $decoded->[1] && !ref($decoded->[1])) {
@@ -232,8 +238,9 @@ sub _append_record {
   my $path = $self->{path};
   $self->_ensure_directory($path);
 
-  open my $fh, '>>:raw', $path
+  sysopen my $fh, $path, O_WRONLY | O_APPEND | O_CREAT, oct('0600')
     or croak "Can't open relay store file $path for appending: $OS_ERROR";
+  binmode $fh, ':raw';
   _write_payload($fh, $JSON->encode($entry) . "\n", "relay store file $path", 'append to');
   $self->_sync_directory;
   return 1;
@@ -245,7 +252,8 @@ sub _compact_to_disk {
   $self->_ensure_directory($path);
 
   # uncoverable branch true reason: all_events always returns an array reference
-  my @records = map { $JSON->encode([q{+}, $_->to_hash, $self->{_accepted_at}{$_->id}]) } @{$self->all_events || []};
+  my @records = map { $JSON->encode(_addition($_, $self->{_accepted_at}{$_->id}, $self->{_assignments}{$_->id})) }
+    @{$self->all_events || []};
   if (keys %{$self->{_discarded_states} || {}} || keys %{$self->{_discarded_removals} || {}}) {
     push @records,
       $JSON->encode(
@@ -306,7 +314,7 @@ sub _ensure_directory {
   my ($self, $path) = @_;
   my $dir = dirname($path);
   if (!-d $dir) {
-    make_path($dir);
+    make_path($dir, {mode => oct('0700')});
   }
   return 1;
 }
@@ -339,7 +347,9 @@ normalized to the record log on the first subsequent write.
 
 =head2 new
 
-Creates a file-backed store.
+Creates a file-backed store. New files are owner-only. Set C<require_complete>
+for a backup check that rejects missing files and torn final records. Normal
+recovery tolerates an interrupted final append.
 
 =head2 path
 

@@ -46,9 +46,12 @@ PublishPort=127.0.0.1:7448:7448
 # --relay-url participates in authorization (delegation grants reference it), so
 # set it to the public wss:// URL that IRC servers and clients actually use.
 #
-# By design NO snapshot pubkey is trusted by default, which means every 39xxx
-# group-metadata snapshot is rejected until you authorize one or more snapshot
-# signers with repeated --snapshot-pubkey <64-hex> arguments.
+# Add --snapshot-pubkey <64-hex> for each trusted snapshot signer.
+# Delegated 39000 metadata follows the group's operator rules.
+#
+# To opt into eviction, add --max-content-events N. The next ordinary write
+# can drop older content from an existing volume. Grants, controls and
+# snapshots are retained separately.
 Exec=authority \
   --host 0.0.0.0 \
   --port 7448 \

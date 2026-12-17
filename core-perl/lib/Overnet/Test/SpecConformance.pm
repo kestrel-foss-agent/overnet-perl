@@ -105,8 +105,16 @@ sub run_auth_agent_conformance {
       if (ref($input->{request}) eq 'HASH') {
         require Overnet::Auth::Agent;
 
-        my $agent =
-          Overnet::Auth::Agent->new(%{$input->{agent} || {}}, clock => sub { $input->{now} // 1_776_880_745 });
+        # The semantic fixtures provision sessions for the stated identities.
+        # Supply the local storage binding when creating that initial state.
+        my $initial  = $input->{agent} || {};
+        my %keys     = map { $_->{identity_id} => $_->{public_identity}{value} } @{$initial->{identities} || []};
+        my @sessions = map { {identity_pubkey => $keys{$_->{identity_id}}, %{$_}} } @{$initial->{sessions} || []};
+        my $agent    = Overnet::Auth::Agent->new(
+          %{$initial},
+          sessions => \@sessions,
+          clock    => sub { $input->{now} // 1_776_880_745 }
+        );
         my $caller   = $input->{caller} || {};
         my $response = $agent->dispatch($input->{request}, caller => $caller->{authenticated} ? $caller : {});
 
@@ -127,6 +135,9 @@ sub run_auth_agent_conformance {
           %{$input->{bridge}},
         );
         my $decoded_artifact = Overnet::Auth::Bridge::IRC->decode_artifact(%{$wire_output},);
+        require Net::Nostr::Event;
+        ok(lives { Net::Nostr::Event->from_wire($decoded_artifact->{value})->validate },
+          'the bridge preserves a verifiable signed event');
 
         if (ref($expected->{wire_output}) eq 'HASH') {
           ok(_subset_match($wire_output, $expected->{wire_output}), 'wire output contains expected fields',);

@@ -261,8 +261,28 @@ sub verify_resolution {
     binding    => $binding->{event},
     object_id  => $binding->{body}{object_id},
     checkpoint => $chain->{checkpoint},
-    ($outcome eq 'resolved' ? (authority => $assignment->{authority}) : ()),
+    (
+      $outcome eq 'resolved'
+      ? (
+        authority     => $assignment->{authority},
+        profile_data  => $assignment->{profile_data},
+        assignment_id => $chain->{assignment_id},
+        assignments   => $chain->{assignments},
+        usable_until  => $body->{expires_at} - $args{epsilon},
+        )
+      : ()
+    ),
   };
+}
+
+sub copy_restricted_history {
+  my ($class, %args) = @_;
+  my $checks = $args{restrictions_enforced};
+  return 0 if ref($checks) ne 'HASH';
+  for my $check ($args{destination_may_receive}, @{$checks}{qw(transfer staging import in_service)}) {
+    return 0 if !(JSON::is_bool($check) ? $check : _integer($check, 1) && $check == 1);
+  }
+  return $args{copy}->();
 }
 
 sub _lookup_proof {
@@ -570,19 +590,26 @@ sub _chain {
     $id = $signed->{request}{body}{previous};
   }
   my @ordered = reverse @reverse;
-  my $previous;
+  my ($previous, $assignment_id, %assignments);
   for my $signed (@ordered) {
     my $result = _transition($previous, $signed);
     if (!$result->{valid}) {
       return $result;
     }
+    my $body = $signed->{request}{body};
+    if ($body->{status} eq 'active' && (!$previous || $previous->{request}{body}{status} eq 'suspended')) {
+      $assignment_id = $signed->{event}{id};
+      $assignments{$assignment_id} = $body->{authority};
+    }
     $previous = $signed;
   }
   return {
-    valid      => 1,
-    records    => \@ordered,
-    binding    => $previous,
-    checkpoint => {revision => $previous->{request}{body}{revision}, event_id => $previous->{event}{id}},
+    valid         => 1,
+    records       => \@ordered,
+    binding       => $previous,
+    assignment_id => $assignment_id,
+    assignments   => \%assignments,
+    checkpoint    => {revision => $previous->{request}{body}{revision}, event_id => $previous->{event}{id}},
   };
 }
 
@@ -824,9 +851,23 @@ semantic C<outcome>; only C<resolved> includes C<authority>. Positive results
 include C<proof>, C<expires_at>, and, for registered names, C<binding>,
 C<object_id>, and C<checkpoint>. Absence does not reserve a name.
 
+A resolved route includes C<profile_data>, an exclusive local C<usable_until>
+accounting for the configured clock bound, the activating commit's
+C<assignment_id>, and C<assignments> mapping each activation in this verified
+history to its original authority. Only the current assignment is live.
+
 This pure helper does not consume nonces or persist results. Use
 L<Overnet::Core::Naming::Verifier> to enforce lookup lifetime and persistence
 before exposing a result. Historical requests are checked at commit time.
+
+=head2 copy_restricted_history
+
+Call once per recipient and set of access rules. Pass trusted local decisions
+C<destination_may_receive> and C<restrictions_enforced> for C<transfer>,
+C<staging>, C<import> and C<in_service>. Returns false unless all five checks
+are affirmative. Place all access to restricted bytes inside the C<copy>
+callback. Its result is returned unchanged. This guard cannot establish
+fencing, the truth of the supplied decisions or completeness of recovery.
 
 =head1 DIAGNOSTICS
 
