@@ -92,6 +92,51 @@ subtest 'round-trips stored events across reload' => sub {
   is _ids($reloaded), [sort map { $_->id } @events], 'reloaded store has the same events';
 };
 
+subtest 'replacement is one record and does not collapse other history' => sub {
+  my $path = tempdir(CLEANUP => 1) . '/replace.json';
+  my $store = Overnet::Relay::Store::File->new(path => $path, max_events => 3);
+  my @history = map { _event(kind => 39000, tags => [[d => 'group']], created_at => $_) } 1, 2;
+  $store->store($_, 20, 'a' x 64) for @history;
+  my $old = _event(kind => 0, created_at => 3);
+  my $new = _event(kind => 0, created_at => 4);
+  $store->store($old, 30);
+  ok $store->replace_event($old->id, $new, 40), 'replace in a full store without evicting unrelated history';
+  is scalar @{_lines($path)}, 4, 'three additions and one replacement';
+  my $ids = [sort map { $_->id } (@history, $new)];
+  my $reloaded = Overnet::Relay::Store::File->new(path => $path, max_events => 3, require_complete => 1);
+  for my $copy ($store, $reloaded) {
+    is _ids($copy), $ids, 'both historical versions and the new profile remain';
+    is $copy->acceptance_for($new->id), {event_id => $new->id, accepted_at => 40}, 'new admission time';
+    ok !$copy->acceptance_for($old->id), 'predecessor receipt removed';
+    is $copy->acceptance_for($_->id)->{assignment_id}, 'a' x 64, 'assignment receipt preserved' for @history;
+  }
+  is scalar @{_lines($path)}, 4, 'replay never appends another record';
+};
+
+subtest 'invalid replacements cannot drop a different event' => sub {
+  my $path = tempdir(CLEANUP => 1) . '/invalid.json';
+  my $store = Overnet::Relay::Store::File->new(path => $path);
+  my $old = _event(kind => 30001, tags => [[d => 'A']]);
+  my $new = _event(kind => 30001, tags => [[d => 'A']], content => 'new');
+  my $other = _event(kind => 30001, tags => [[d => 'B']]);
+  my $foreign = Net::Nostr::Key->new->create_event(kind => 30001, tags => [[d => 'A']], content => 'foreign');
+  my $ordinary = _event();
+  $store->store($_) for ($old, $ordinary);
+  for my $id (undef, [], '0' x 64) {
+    ok !$store->replace_event($id, $new, 10), 'unknown predecessor refused';
+  }
+  for my $event ($old, $foreign, $other, _event(kind => 0)) {
+    ok !$store->replace_event($old->id, $event, 10), 'duplicate or mismatched replacement refused';
+  }
+  ok !$store->replace_event($ordinary->id, _event(content => 'other'), 10), 'ordinary records have no replacement slot';
+  like dies { $store->replace_event($old->id, $new, 'bad') }, qr/Invalid acceptance time/, 'validate before writing';
+  is scalar @{_lines($path)}, 2, 'all refusals leave the log unchanged';
+  open my $fh, '>>:raw', $path or die "open $path: $!";
+  print {$fh} $JSON->encode(['replace', $old->id, $other->to_hash, 10]) . "\n" or die "write: $!";
+  close $fh or die "close: $!";
+  like dies { Overnet::Relay::Store::File->new(path => $path) }, qr/Invalid replacement/, 'bad log cannot delete another slot';
+};
+
 subtest 'a delete tombstone survives reload' => sub {
   my $dir  = tempdir(CLEANUP => 1);
   my $path = "$dir/store.json";

@@ -30,11 +30,17 @@ They leave existing records intact. Duplicates stay idempotent and a newer
 version of the same addressable record can replace its predecessor. Lowering
 the limit on an existing store preserves all retained records. Increase the
 limit or free space under your retention policy to resume growth. Allow
-extra disk space for the append log, compaction and backups. A custom
-auto-evicting store needs one spare slot during replacement. The event count
+extra disk space for the append log, compaction and backups. The event count
 does not bound total disk or memory use or promise a retention period.
 Use the relay admission methods for publications and sync. Raw store writes
 and the inherited test helper `inject_event` bypass these checks.
+
+The file store logs the new event and the ID it replaces in one record.
+After an interrupted append, restart keeps the old version if the record
+is incomplete and the new version if it is complete. Ordinary additions
+remain independent, so authority history survives replay. Older readers
+cannot open logs containing `replace` records. Custom persistent stores
+should implement `replace_event` for the same recovery guarantee.
 
 ## Replication and recovery
 

@@ -546,8 +546,9 @@ sub _accept_overnet_event {
     return _event_result($event, accepted => 1, stored => 0, message => "accepted: newer $type event already stored");
   }
 
-  my $store = $self->store;
-  if (defined $self->max_events && $store->event_count >= $self->max_events) {
+  my $store          = $self->store;
+  my $atomic_replace = $existing && $store->can('replace_event');
+  if (!$atomic_replace && defined $self->max_events && $store->event_count >= $self->max_events) {
 
     # A supplied auto-evicting store also needs room for the replacement
     # until it is durable and we can safely remove its predecessor.
@@ -556,10 +557,14 @@ sub _accept_overnet_event {
       return _event_result($event, accepted => 0, stored => 0, message => 'unavailable: relay storage at capacity');
     }
   }
-  if (!$store->store($event, $self->{_admission_time}) || !$store->get_by_id($event->id)) {
+  my $stored =
+      $atomic_replace
+    ? $store->replace_event($existing->id, $event, $self->{_admission_time})
+    : $store->store($event, $self->{_admission_time});
+  if (!$stored || !$store->get_by_id($event->id)) {
     return _event_result($event, accepted => 0, stored => 0, message => 'unavailable: event was not retained');
   }
-  if ($existing) {
+  if ($existing && !$atomic_replace) {
     $store->delete_by_id($existing->id);
   }
   if ($opts{broadcast}) {
@@ -1211,8 +1216,10 @@ relay-to-relay sync ingestion behavior to L<Net::Nostr::Relay>.
 Creates an Overnet relay. C<max_events> bounds retained events (10,000
 for C<volunteer-basic> by default). At capacity new records return
 C<unavailable> without evicting retained evidence. Replays and replacements
-that need no additional retained slots remain possible. Supply a store
-without automatic eviction so a replacement can be saved before deletion.
+that need no additional retained slots remain possible. Persistent stores
+should implement C<replace_event($old_id, $event, $accepted_at)> to commit
+both changes together. Other stores must have space for the new version
+before the relay deletes its predecessor.
 
 =head2 broadcast
 

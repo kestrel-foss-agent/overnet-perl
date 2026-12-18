@@ -22,7 +22,7 @@ our $VERSION = '0.001';
 my $JSON = JSON->new->utf8->canonical;
 
 # Persistence is an append-structured log so that storing N events costs O(N)
-# total instead of O(N^2): each accepted event or deletion appends one record
+# total instead of O(N^2): each addition, replacement or deletion appends one record
 # rather than rewriting the whole store. The log is periodically compacted back
 # to one record per live event so the file stays bounded under churn.
 my $COMPACT_MIN_RECORDS = 128;
@@ -49,7 +49,8 @@ around new => sub {
 };
 
 for my $method (
-  qw(store delete_by_id clear query all_events get_by_id find_addressable find_replaceable acceptance_for discarded_state discarded_removal)
+  qw(store replace_event delete_by_id clear query all_events get_by_id
+  find_addressable find_replaceable acceptance_for discarded_state discarded_removal)
 ) {
   around $method => sub {
     my ($orig, $self, @args) = @_;
@@ -80,6 +81,34 @@ sub store {
   local $self->{_storing} = 1;    ## no critic (Variables::ProhibitLocalVars) -- Restore the nested persistence guard on exception.
   my $stored = Overnet::Relay::Store::store($self, $event, $accepted_at, $assignment_id);
   $self->_maybe_compact;
+  return $stored;
+}
+
+sub replace_event {
+  my ($self, $old_id, $event, $accepted_at) = @_;
+  return 0 if !defined $old_id || ref $old_id || $self->get_by_id($event->id);
+  my $old = $self->get_by_id($old_id);
+  return 0 if !$old || $old->kind != $event->kind || $old->pubkey ne $event->pubkey;
+  if ($event->is_addressable) {
+    return 0 if $old->d_tag ne $event->d_tag;
+  } elsif (!$event->is_replaceable) {
+    return 0;
+  }
+  $self->_check_acceptance($accepted_at);
+
+  # Only an explicit replacement retires a version. Ordinary additions can
+  # represent distinct authority records at the same Nostr coordinate.
+  if (!$self->{_replaying}) {
+    $self->_persist_record(['replace', $old_id, $event->to_hash, $accepted_at]);
+  }
+
+  # The entire change is durable. Free the slot before inserting so even a
+  # bounded store cannot evict an unrelated event during the swap.
+  Overnet::Relay::Store::delete_by_id($self, $old_id);
+  my $stored = Overnet::Relay::Store::store($self, $event, $accepted_at);
+  if (!$self->{_replaying}) {
+    $self->_maybe_compact;
+  }
   return $stored;
 }
 
@@ -172,6 +201,13 @@ sub _replay_record {
   if (!ref($tag) && $tag eq q{+} && ref($decoded->[1]) eq 'HASH') {
     Overnet::Core::Nostr::Event->assert_wire_types($decoded->[1]);
     Overnet::Relay::Store::store($self, Net::Nostr::Event->from_wire($decoded->[1]), $decoded->[2], $decoded->[3]);
+    return 1;
+  }
+  if (!ref($tag) && $tag eq 'replace' && @{$decoded} == 4) {
+    my (undef, $old_id, $wire, $accepted_at) = @{$decoded};
+    Overnet::Core::Nostr::Event->assert_wire_types($wire);
+    $self->replace_event($old_id, Net::Nostr::Event->from_wire($wire), $accepted_at)
+      or croak "Invalid replacement in relay store file $path";
     return 1;
   }
   if (!ref($tag) && $tag eq q{-} && defined $decoded->[1] && !ref($decoded->[1])) {
@@ -336,8 +372,8 @@ Version 0.001.
 =head1 DESCRIPTION
 
 Persists relay events to disk while preserving the L<Net::Nostr::RelayStore>
-API. Persistence is append-structured: each accepted event or deletion appends
-one JSON-lines record rather than rewriting the whole store, so ingesting N
+API. Each addition, replacement or deletion appends one JSON-lines record.
+The store avoids a full rewrite on each change, so ingesting N
 events costs O(N) total instead of O(N^2). The log is compacted back to one
 record per live event once it outgrows the live set, keeping the file bounded
 under churn. The legacy single-JSON-array format is still read, and is
@@ -378,6 +414,13 @@ the store to recover its durable state before making authorization decisions.
 
 Stores an event and appends a persistence record if the event was accepted.
 
+=head2 replace_event
+
+C<replace_event($old_id, $event, $accepted_at)> commits the admitted event
+and removal of its predecessor in one log record. Returns false for a
+duplicate event or a predecessor outside the event's replacement slot.
+The relay selects the winning version before calling this method.
+
 =head2 delete_by_id
 
 Deletes an event and appends a tombstone record if an event was removed.
@@ -400,7 +443,7 @@ Requires L<JSON> and L<Net::Nostr::RelayStore>.
 
 =head1 INCOMPATIBILITIES
 
-None known.
+Older readers reject logs containing the new C<replace> record.
 
 =head1 BUGS AND LIMITATIONS
 

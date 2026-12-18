@@ -601,10 +601,15 @@ subtest 'addressable state events keep only the newest version' => sub {
   my $newer = _create_overnet_event(%state_args, body => {text => 'new'}, created_at => 1_700_000_100);
   my $stale = _create_overnet_event(%state_args, body => {text => 'mid'}, created_at => 1_700_000_050);
 
+  my $path = tempdir(CLEANUP => 1) . '/bounded.json';
+  my $bounded = Overnet::Relay::Store::File->new(path => $path, max_events => 1);
   my $relay = _build_relay(max_events => 1);
-  is $relay->accept_synced_event($older)->{stored}, 1, 'first state version is stored';
-  is $relay->accept_synced_event($newer)->{stored}, 1, 'newer state version replaces it';
-  ok !$relay->store->get_by_id($older->id), 'older state version is deleted';
+  for my $target ($relay, _build_relay(store => $bounded)) {
+    is $target->accept_synced_event($older)->{stored}, 1, 'first state version is stored';
+    is $target->accept_synced_event($newer)->{stored}, 1, 'newer state version replaces it even at capacity';
+    ok !$target->store->get_by_id($older->id), 'older state version is deleted';
+    is $target->store->event_count, 1, 'replacement uses one slot';
+  }
 
   my $stale_result = $relay->accept_synced_event($stale);
   is $stale_result->{accepted}, 1, 'stale state version is still acknowledged';
@@ -623,6 +628,51 @@ subtest 'addressable state events keep only the newest version' => sub {
   is $relay->accept_synced_event($tie_high)->{message},
     'accepted: newer addressable event already stored',
     'the lexically higher event id loses a created_at tie';
+};
+
+subtest 'interrupted file replacements recover exactly one version and one slot' => sub {
+  my %state = (
+    key => $author, kind => 37800, event_type => 'chat.topic',
+    object_type => 'chat.channel', object_id => 'irc:local:#restart',
+  );
+  my $old = _create_overnet_event(%state, body => {text => 'old'}, created_at => 10);
+  my $new = _create_overnet_event(%state, body => {text => 'new'}, created_at => 20);
+  for my $torn (0, 1) {
+    my $path = tempdir(CLEANUP => 1) . '/state.json';
+    my $open = sub { _build_relay(max_events => 2, store => Overnet::Relay::Store::File->new(path => $path)) };
+    my $relay = $open->();
+    ok $relay->accept_synced_event($old)->{stored}, 'stored the original';
+    my $append = $relay->store->can('_append_record');
+    {
+      no warnings 'redefine';
+      local *Overnet::Relay::Store::File::_append_record = sub {
+        $append->(@_);
+        die "interrupted after first append\n";
+      };
+      like dies { $relay->_handle_event(1, $new) }, qr/interrupted after first append/, 'stopped before acknowledgement';
+    }
+    if ($torn) {
+      # Lose the closing bracket and newline of the last record.
+      truncate $path, (-s $path) - 2 or die "truncate $path: $!";
+    }
+
+    $relay = $open->();
+    my ($retained, $absent) = $torn ? ($old, $new) : ($new, $old);
+    is $relay->store->event_count, 1, 'restart uses one slot';
+    is [map { $_->id } @{$relay->store->all_events}], [$retained->id], 'only the last complete version survives';
+    ok $relay->store->acceptance_for($retained->id), 'retained version has a receipt';
+    ok !$relay->store->acceptance_for($absent->id), 'absent version has no receipt';
+    my $retry = $relay->accept_synced_event($new);
+    ok $retry->{accepted}, 'retry succeeds';
+    is $retry->{stored}, $torn, 'only a torn write requires storing again';
+    is $relay->store->event_count, 1, 'retry uses one slot';
+    ok $relay->accept_synced_event($valid_event)->{stored}, 'an unrelated publication fits in the remaining slot';
+    my $store = $open->()->store;
+    is $store->event_count, 2, 'count survives compaction and restart';
+    ok $store->get_by_id($new->id) && $store->get_by_id($valid_event->id), 'both expected IDs survive';
+    is $store->discarded_state(@state{qw(object_type object_id)}, $author->pubkey_hex),
+      {id => $old->id, created_at => 10}, 'discard evidence survives';
+  }
 };
 
 subtest 'ephemeral and replaceable handling stays available to generic events' => sub {
