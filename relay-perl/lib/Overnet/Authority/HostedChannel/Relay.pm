@@ -10,6 +10,7 @@ our $VERSION   = '0.001';
 our @EXPORT_OK = qw(build_authoritative_relay);
 
 use Net::Nostr::Group;
+use Net::Nostr::Deletion;
 use Overnet::Authority::HostedChannel::Transport;
 use Overnet::Relay::Store;
 use Overnet::Authority::Delegation;
@@ -20,7 +21,7 @@ my %AUTHORITATIVE_CONTROL_KIND = map { $_ => 1 } (9_000, 9_001, 9_002, 9_009, 9_
 my %GROUP_SNAPSHOT_KIND        = map { $_ => 1 } (39_000, 39_001, 39_002, 39_003);
 my %GROUP_EVENT_KIND           = map { $_ => 1 } (39_000, 39_001, 39_002, 9_000, 9_001, 9_002, 9_009, 9_021, 9_022);
 
-sub build_authoritative_relay {
+sub _validate_options {
   my (%args) = @_;
 
   if (!(defined $args{relay_url} && !ref($args{relay_url}) && length($args{relay_url}))) {
@@ -33,12 +34,25 @@ sub build_authoritative_relay {
     croak 'store_file must be a non-empty string';
   }
   my $snapshot_signers = _snapshot_signer_set($args{snapshot_pubkeys});
+  if (exists $args{naming}) {
+    croak 'naming requires one snapshot identity and trusted resolve and activation_for callbacks'
+      if ref($args{naming}) ne 'HASH'
+      || keys(%{$snapshot_signers}) != 1
+      || ref($args{naming}{resolve}) ne 'CODE'
+      || ref($args{naming}{activation_for}) ne 'CODE';
+  }
 
   if (defined $args{max_content_events}
     && (ref($args{max_content_events}) || $args{max_content_events} !~ /\A[1-9]\d*\z/mxs)) {
     croak 'max_content_events must be a positive integer';
   }
 
+  return $snapshot_signers;
+}
+
+sub build_authoritative_relay {
+  my (%args) = @_;
+  my $snapshot_signers = _validate_options(%args);
   my $relay;
   my $clock      = $args{clock} || sub {time};
   my %relay_args = (
@@ -46,7 +60,7 @@ sub build_authoritative_relay {
     max_message_length => 65_536,
     on_event           => sub {
       my ($event) = @_;
-      return _authorize_event(
+      my %admission = (
         relay            => $relay,
         relay_url        => $args{relay_url},
         grant_kind       => 0 + $args{grant_kind},
@@ -54,6 +68,12 @@ sub build_authoritative_relay {
         now              => $relay->{authority_admission_time} // $clock->(),
         event            => $event,
       );
+      if ($args{naming} && ($GROUP_EVENT_KIND{$event->kind} || $GROUP_SNAPSHOT_KIND{$event->kind})) {
+        my @decision = eval { _authorize_named_event(%admission, naming => $args{naming}) };
+        return @decision if @decision;
+        return _reject('unavailable: named authorization failed');
+      }
+      return _authorize_event(%admission);
     },
   );
 
@@ -64,16 +84,15 @@ sub build_authoritative_relay {
   }
 
   $relay_args{store} //= Overnet::Relay::Store->new;
+  my $retained_content = _retained_content($relay_args{store}, \%args);
   $relay                         = Overnet::Authority::HostedChannel::Transport->new(%relay_args);
   $relay->{authority_grant_kind} = 0 + $args{grant_kind};
   $relay->{authority_clock}      = $clock;
-  my @retained_content = map { $_->id }
-    reverse grep { !is_authoritative_kind($_->kind, $args{grant_kind}) } @{$relay->store->all_events || []};
-  $relay->{authority_on_stored} = sub {
+  $relay->{authority_on_stored}  = sub {
     my ($event) = @_;
     _retain_content(
       relay              => $relay,
-      retained_content   => \@retained_content,
+      retained_content   => $retained_content,
       max_content_events => $args{max_content_events},
       grant_kind         => $args{grant_kind},
       event              => $event
@@ -82,6 +101,24 @@ sub build_authoritative_relay {
   my $result = $relay;
   weaken($relay);
   return $result;
+}
+
+sub _retained_content {
+  my ($store, $args) = @_;
+  croak 'authority stores cannot use blanket eviction'
+    if $store->can('max_events') && defined $store->max_events;
+  croak 'named admission requires a store with acceptance evidence'
+    if $args->{naming} && !$store->can('acceptance_for');
+  my @content;
+  for my $event (reverse @{$store->all_events || []}) {
+    if (!is_authoritative_kind($event->kind, $args->{grant_kind})) {
+      push @content, $event->id;
+    } elsif (!$args->{naming} && $store->can('acceptance_for')) {
+      my $receipt = $store->acceptance_for($event->id);
+      croak 'named authority history requires named admission' if $receipt && defined $receipt->{assignment_id};
+    }
+  }
+  return \@content;
 }
 
 sub _snapshot_signer_set {
@@ -101,9 +138,124 @@ sub _snapshot_signer_set {
   return {map { $_ => 1 } @{$snapshot_pubkeys}};
 }
 
+sub _authorize_named_event {
+  my (%args) = @_;
+  my $event  = $args{event};
+  my %tags   = _first_tag_values($event->tags);
+  my $group  = $tags{$GROUP_SNAPSHOT_KIND{$event->kind} ? 'd' : 'h'};
+  return _reject('invalid: named event needs a group') if !defined $group || !length $group;
+  my $route = $args{naming}{resolve}->($group);
+  return _reject('unavailable: no current hosting assignment')
+    if !_current_route($route, $group, \%args);
+
+  my $id    = $route->{assignment_id};
+  my $relay = $args{relay};
+
+  # Check retained evidence once per assignment and restart. Only the
+  # admission path can add authority records while this store is online.
+  my $verified = $relay->{verified_assignment}{$group};
+  if (!$verified || $verified->{id} ne $id) {
+    return _reject('unavailable: missing or invalid named group history')
+      if !_verified_history($route, $group, \%args);
+    $relay->{verified_assignment}{$group} = {
+      id      => $id,
+      signers => {map { $_ => $route->{assignments}{$_}{pubkey} } keys %{$route->{assignments}}},
+    };
+  }
+  my %binding = (
+    bootstrap_pubkey => $route->{profile_data}{bootstrap_pubkey},
+    grant_context    => {assignment_id => $id},
+  );
+  if ($GROUP_SNAPSHOT_KIND{$event->kind} && $args{snapshot_signers}{$event->pubkey}) {
+    my $state = _derive_group_state(relay => $relay, group_id => $group, snapshot_signers => $args{snapshot_signers});
+    return _reject('unauthorized: snapshot cannot bootstrap a named group') if !keys %{$state->{members}};
+  } elsif (_valid_pubkey($tags{overnet_authority})) {
+    $binding{grant_context}{activation} = $args{naming}{activation_for}->($group, $tags{overnet_authority});
+  }
+  my ($accepted, $reason) = _authorize_event(%args, %binding);
+  return _reject($reason) if !$accepted;
+  return _finish_named_admission($relay, $args{now}, $route, $binding{grant_context}{activation});
+}
+
+sub _finish_named_admission {
+  my ($relay, $started, $route, $activation) = @_;
+
+  # Lookup and recovery can outlast a proof or session. Timestamp the
+  # decision after those checks, before committing any side effects.
+  my $now = $relay->{authority_clock}->();
+  return _reject('unavailable: hosting proof or clock no longer valid')
+    if !defined $now || ref $now || $now !~ /\A[0-9]+\z/mxs || $now < $started || $now >= $route->{usable_until};
+  if ($now > $started && $activation) {
+    my $grant    = $relay->store->get_by_id($activation->{grant_id});
+    my %verified = _first_tag_values($grant->tags);
+    return _reject('unauthorized: delegation grant has expired') if $now >= $verified{expires_at};
+  }
+  return (1, q{}, $route->{assignment_id}, $now);
+}
+
+sub _current_route {
+  my ($route, $group, $args) = @_;
+  return 0 if ref($route) ne 'HASH' || !$route->{valid} || ($route->{outcome} // q{}) ne 'resolved';
+  return 0
+    if !_valid_pubkey($route->{assignment_id})
+    || ($route->{usable_until} // q{}) !~ /\A[0-9]+\z/mxs
+    || $args->{now} >= $route->{usable_until};
+  my $authority = $route->{assignments}{$route->{assignment_id}};
+  return
+       ($route->{profile_data}{group_id} // q{}) eq $group
+    && _valid_pubkey($route->{profile_data}{bootstrap_pubkey})
+    && ($authority->{relay_url} // q{}) eq $args->{relay_url}
+    && $args->{snapshot_signers}{$authority->{pubkey}};
+}
+
+sub _verified_history {
+  my ($route, $group, $args) = @_;
+  my $store = $args->{relay}->store;
+  my $prior = 0;
+  for my $event (_group_event_candidates($store, $group)) {
+    my $snapshot = $GROUP_SNAPSHOT_KIND{$event->kind};
+    next if !$snapshot && !$AUTHORITATIVE_CONTROL_KIND{$event->kind};
+    my %tags = _first_tag_values($event->tags);
+    next if ($tags{$snapshot ? 'd' : 'h'} // q{}) ne $group;
+    my $receipt = $store->acceptance_for($event->id);
+    return 0 if !$receipt || !defined $receipt->{assignment_id} || $receipt->{accepted_at} > $args->{now};
+    my $original = $route->{assignments}{$receipt->{assignment_id}} or return 0;
+    $event->validate;
+
+    if ($receipt->{assignment_id} ne $route->{assignment_id}) {
+      $prior = 1;
+    }
+    next     if $snapshot && $event->pubkey eq $original->{pubkey};
+    return 0 if $snapshot && $event->kind != 39_000;
+    my $context = _delegated_context(
+      %{$args},
+      event         => $event,
+      group_id      => $group,
+      relay_url     => $original->{relay_url},
+      grant_context => {historical => 1, assignment_id => $receipt->{assignment_id}, trusted_acceptance => $receipt},
+    );
+    return 0 if $context->{rejection} || defined _verify_delegation_grant($context);
+  }
+  return $prior || keys(%{$route->{assignments}}) == 1;
+}
+
 sub _authorize_event {
   my (%args) = @_;
 
+  if ($args{event}->kind == 5) {
+    my $request = Net::Nostr::Deletion->from_event($args{event});
+    for my $id (@{$request->event_ids}) {
+      my $target = $args{relay}->store->get_by_id($id);
+      return _reject('unauthorized: cannot delete authority history')
+        if $target && is_authoritative_kind($target->kind, $args{grant_kind});
+    }
+    for my $address (@{$request->addresses}) {
+      my ($kind) = $address =~ /\A([0-9]+):/mxs;
+      return _reject('unauthorized: cannot delete authority history')
+        if defined $kind && is_authoritative_kind($kind, $args{grant_kind});
+    }
+    return _accept();
+  }
   if ($GROUP_SNAPSHOT_KIND{$args{event}->kind}) {
     return _authorize_snapshot_event(%args);
   }
@@ -130,6 +282,10 @@ sub _authorize_event {
 
   if ($state->{tombstoned}) {
     return _authorize_tombstoned_event($context, $state);
+  }
+  if ($context->{bootstrap_pubkey} && !keys %{$state->{members}}) {
+    return _reject('unauthorized: named group requires its initial operator')
+      if $context->{actor_pubkey} ne $context->{bootstrap_pubkey} || !_is_initial_operator_grant($context, $state);
   }
   if ($context->{kind} == 9_021) {
     return _authorize_join_request(
@@ -184,6 +340,8 @@ sub _authorize_snapshot_event {
     return _reject('unauthorized: group is tombstoned');
   }
   if (!keys %{$state->{members}}) {
+    return _reject('unauthorized: named metadata requires its initial operator')
+      if $context->{bootstrap_pubkey} && $context->{actor_pubkey} ne $context->{bootstrap_pubkey};
 
     # The empty-group creation bootstrap establishes a channel's identity; it must
     # not apply lockout or destructive metadata. Tombstone, closed, and ban are
@@ -253,6 +411,8 @@ sub _delegated_context {
     relay_url        => $args{relay_url},
     grant_kind       => $args{grant_kind},
     snapshot_signers => $args{snapshot_signers},
+    bootstrap_pubkey => $args{bootstrap_pubkey},
+    grant_context    => $args{grant_context},
     now              => $args{now},
     event            => $event,
     kind             => $event->kind,
@@ -322,6 +482,7 @@ sub _verify_delegation_grant {
     relay_url    => $context->{relay_url},
     grant_kind   => $context->{grant_kind},
     now          => $context->{now},
+    %{$context->{grant_context} || {}},
   );
   if (!$validation->{valid}) {
     return 'unauthorized: ' . $validation->{reason};
@@ -815,15 +976,28 @@ sub _apply_actor_leave_event {
 
 sub _group_events {
   my ($relay, $group_id, $snapshot_signers) = @_;
-  my @events;
+  my $verified = ($relay->{verified_assignment} || {})->{$group_id};
+  my (@events, %snapshot_ids);
 
   for my $event (_group_event_candidates($relay->store, $group_id)) {
-    if (_event_belongs_to_group($event, $group_id, $snapshot_signers)) {
-      push @events, $event;
+    my $signers = $snapshot_signers;
+    if ($verified && $GROUP_SNAPSHOT_KIND{$event->kind}) {
+
+      # A delegated signer in one assignment may be a snapshot signer
+      # in another. Preserve the original classification during replay.
+      my $receipt = $relay->store->acceptance_for($event->id);
+      next if !$receipt || !defined $receipt->{assignment_id};
+      my $key = $verified->{signers}{$receipt->{assignment_id}} or next;
+      $signers = {$key => 1};
+    }
+    next if !_event_belongs_to_group($event, $group_id, $signers);
+    push @events, $event;
+    if ($event->kind == 39_000 && ($signers || {})->{$event->pubkey}) {
+      $snapshot_ids{$event->id} = 1;
     }
   }
 
-  return @{Overnet::Authority::HostedChannel::ordered_events(\@events, snapshot_signers => $snapshot_signers)};
+  return @{Overnet::Authority::HostedChannel::ordered_events(\@events, snapshot_ids => \%snapshot_ids)};
 }
 
 # The events worth asking _event_belongs_to_group about for this group.
@@ -1077,7 +1251,8 @@ only when their C<overnet_authority> tag resolves to a delegation grant event
 stored at this relay that has the configured grant kind, is signed by the
 event's C<overnet_actor> pubkey, delegates to the event's signing pubkey, is
 bound to this relay's URL, carries C<server> and C<session> tags, and is
-unexpired at the control event's C<created_at>.
+unexpired at both the control event's C<created_at> and the relay's current
+time for a new write.
 
 Group snapshot events of kinds 39001, 39002, and 39003 are accepted, and
 folded into derived authoritative group state, only when signed by one of the
@@ -1109,6 +1284,26 @@ Creates a relay configured with hosted-channel authorization hooks. Accepts
 C<relay_url>, C<grant_kind>, optional C<store> or C<store_file>, and optional
 C<snapshot_pubkeys> (an array reference of 64-character lowercase hex pubkeys
 allowed to sign authoritative group snapshots).
+
+Set C<max_content_events> to a positive integer to evict older ordinary
+content after a publication exceeds that limit. The default keeps all
+content. Either way, grants, controls and snapshots are retained separately.
+Use a store without automatic eviction.
+
+For a dedicated named authority, set exactly one snapshot key and pass
+C<naming> with trusted C<resolve> and C<activation_for> callbacks. The first
+receives a group ID and supplies the current result from
+L<Overnet::Core::Naming::Verifier> only for a provisioned group whose final
+history and access rules the host has verified. The second receives the group
+ID and grant ID and looks up live session state from
+L<Overnet::Authority::Delegation>. Never use a client claim or a stored
+grant as an activation. Reuse of proof or grant past expiry is denied.
+
+The host must maintain its clock bound, own the store exclusively and verify
+complete recovery before serving it. Stop the relay before importing history.
+On first write per assignment or restart the relay rechecks retained group
+events against the original assignments. The local receipts do not prove
+completeness. A named store cannot be reopened as a static authority.
 
 =head1 DIAGNOSTICS
 

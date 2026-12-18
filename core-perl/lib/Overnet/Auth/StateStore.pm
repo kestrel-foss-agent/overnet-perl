@@ -128,12 +128,6 @@ sub _normalize_state {
 
 sub _clone {
   my ($value) = @_;
-  if (!(defined $value)) {
-    return $value;
-  }
-  if (!(ref($value))) {
-    return $value;
-  }
 
   if (ref($value) eq 'HASH') {
     return {
@@ -146,7 +140,7 @@ sub _clone {
     return [map { _clone($_) } @{$value}];
   }
 
-  return "$value";
+  return $value;
 }
 
 1;

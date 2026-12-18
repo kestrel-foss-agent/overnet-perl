@@ -32,6 +32,44 @@ Current implemented scope:
 - shared fixture regeneration from `spec`
 - non-relay program/runtime tests
 
+## Sharing a program runtime
+
+Use separate runtimes and stores for separate users or trust domains.
+Programs sharing a runtime share its configuration, ordinary documents and
+event streams, subject to their service permissions. The runtime generates
+a distinct instance ID for each launch. Hosts overriding it must release
+the old instance's resources before reusing that ID. `Program::Host` handles
+teardown automatically. Embedders can call `$instance->release_runtime_resources`
+to disconnect a standalone instance and revoke its access.
+
+The host leaves transcript recording off by default. Set
+`record_transcript => 1` to keep message directions, recognized types and
+methods in memory. Invalid messages record only the direction. Program logs,
+health reports and stderr remain separate. Treat them as potentially sensitive.
+
+- `subscriptions.read` can deliver a live echo of an instance's own private
+  message. Other private messages and replay require the additional host
+  permission `private_messages.read`. This grants access to **all** private
+  messages in this runtime, including decrypted bodies and routing metadata.
+  The same additional permission is required with `events.read` to inspect
+  the private stream. Only validated emissions populate `runtime.accepted.*`.
+- `secrets.read` requires a policy for each secret. Set `allowed_program_ids`
+  or `allowed_session_ids` to the intended callers. All supplied lists must
+  match. An empty list denies access. For example, to allow just one adapter
+  slot, configure the host with the following policy.
+
+```perl
+secret_policies => {
+  'irc-login' => {
+    allowed_program_ids  => ['irc.bridge'],
+    allowed_methods      => ['adapters.open_session'],
+    allowed_adapter_ids  => ['irc'],
+    allowed_secret_slots => ['sasl_password'],
+    allowed_purposes     => ['adapters.open_session:irc:sasl_password'],
+  },
+},
+```
+
 ## Naming Verification
 
 `Overnet::Core::Naming` validates naming records against an explicitly pinned
@@ -63,21 +101,34 @@ my $result = $verifier->verify_resolution(
 );
 ```
 
-Only `resolved` includes an active authority. Callers must continue to enforce
-proof expiry and their monitored clock bound each time they use it. A signed
-`not_found` permits an atomic registration attempt; it does not reserve a name.
+Only `resolved` includes an active authority. Require the local clock to be
+strictly before `usable_until` and within the monitored error bound on every use.
+The signed commit that activated the binding supplies `assignment_id`. A proof
+refresh or controller update preserves it. Reactivation changes it even when
+the URL and host key stay the same. Use a fresh session ID on reactivation.
+Keep the `activation` from `Overnet::Authority::Delegation->verify_delegation_grant`
+in trusted session state for that object. Retain the original assignments and
+exact acceptance receipts for historical verification only.
+
+Before reading or staging restricted history, use `copy_restricted_history`
+with trusted checks for each recipient and each phase of the transfer.
+
+A signed `not_found` permits an atomic registration attempt. Only a successful
+registration reserves the name.
 POD in both modules documents input/result fields, local plaintext exceptions,
 resource limits, and the explicit initial-store provisioning API.
 
-These are shared verification components. Network lookup, a durable storage
-backend, registrar transactions, runtime service dispatch, and IRC hosting
+The [hosted relay builder](../relay-perl/README.md#hosted-channels) can use
+these verified results for admission. Network lookup, a durable checkpoint
+backend, registrar transactions, runtime service dispatch and IRC frontend
 integration remain follow-up work. The components do not advertise a naming
 role or cryptographically prove operational fencing and destination recovery.
 
 `t/naming.t` constructs real signed events for the spec's normalization and
-resolution scenarios and exercises unauthorized transitions, expiry, forks,
+resolution scenarios and the privacy and delegation cases from the transfer
+fixture. It exercises unauthorized transitions, expiry, forks,
 replay, storage failures, and checkpoint/conflict retention across restart.
-The test bundles those two scenario files for standalone distribution testing
+The test bundles those three scenario files for standalone distribution testing
 and checks them against a sibling spec checkout when available. Keep the copies
 in `t/fixtures/naming/` synchronized with `spec/fixtures/naming/`. Registrar
 atomicity, host provisioning, and application-state transfer fixtures require
@@ -86,8 +137,9 @@ the corresponding future implementations.
 ## Auth Agent
 
 The reference auth-agent daemon reads one JSON config file and listens on one local auth socket.
-The default socket has no authenticated program binding: it permits discovery,
-but signing, session management and policy administration fail closed. A matching
+The default socket has no authenticated program binding. It exposes agent
+information and an empty identity list. Signing, session management and
+policy administration fail closed. A matching
 Unix user or request `program_id` is not sufficient. An embedding host may supply
 `caller_resolver` to `Overnet::Auth::Daemon` / `Overnet::Auth::Server`; it receives
 only the connected socket, before request parsing, and must derive `program_id`
@@ -123,6 +175,24 @@ Example config:
 ```
 
 The daemon writes `policies`, `service_pins`, and `sessions` into the configured state file atomically whenever those mutable records change.
+
+Saved approvals and sessions include the local `identity_pubkey`. They cannot
+authorize a different key under the same local ID. On upgrade, leave service
+pins intact, revoke older unbound approvals and grant them again through
+trusted controls. Start new sessions. The agent treats initial inline policies
+without IDs as explicit operator grants to the configured keys. Review those
+policies whenever you replace a key. Embedders restoring saved state should
+pass it through `Config->agent_args(state => $state)`.
+
+Each new session gets a random handle. Renewing a sign-in signs the
+service's new challenge under the original identity, program, service and
+scope. It leaves the session handle and expiry unchanged.
+
+Unverified callers get an empty identity list. Set `allowed_program_ids`
+on each identity to restrict which verified programs may discover or use it.
+An empty array reserves it for trusted administration. Omitting the field
+makes it visible to all verified programs in this agent. Signing still
+requires approval.
 
 Start the daemon with:
 

@@ -30,6 +30,27 @@ use Overnet::Core::Nostr;
 use Overnet::Program::Host;
 use Overnet::Program::Runtime;
 
+# These assertions inspect requests made with fixture data. Production hosts
+# keep only method names and message types when recording is enabled.
+{
+  package Local::IRCFixtureHost;
+  use Moo;
+  extends 'Overnet::Program::Host';
+
+  sub _transcript_message {
+    my ($self, $message) = @_;
+    my $entry = $self->SUPER::_transcript_message($message);
+    if ($message->{type} eq 'request' && exists $message->{params}) {
+      $entry->{params} = JSON::decode_json(JSON::encode_json($message->{params}));
+    }
+    return $entry;
+  }
+}
+
+sub _fixture_host {
+  return Local::IRCFixtureHost->new(record_transcript => 1, @_);
+}
+
 # Devel::Cover slows this suite by more than an order of magnitude, so the
 # helper timeouts scale up when coverage instrumentation is loaded. Scaled
 # values only extend how long a wait is allowed to take; fast runs are
@@ -1169,7 +1190,7 @@ subtest 'IRC server program enforces nick uniqueness and emits 433 for collision
     ),
     'runtime can register the real IRC adapter for nick-collision coverage';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -1341,7 +1362,7 @@ subtest 'IRC server program supports a minimal IRC client compatibility slice' =
     ),
     'runtime can register the real IRC adapter for compatibility coverage';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -1662,7 +1683,7 @@ subtest 'IRC server program accepts clients, emits Overnet output, and fans chan
     ),
     'runtime can register the real IRC adapter for the program';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -2241,7 +2262,7 @@ subtest 'IRC server program routes direct messages through directional chat.dm o
     ),
     'runtime can register the real IRC adapter for direct-message coverage';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -2438,7 +2459,7 @@ subtest 'IRC server program blind-routes endpoint-blind E2E direct messages for 
     ),
     'runtime can register the real IRC adapter for E2EE direct-message coverage';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -2655,7 +2676,7 @@ subtest 'IRC server program accepts TLS clients using the baseline tls config sh
     ),
     'runtime can register the real IRC adapter for the TLS server program';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -2799,7 +2820,7 @@ subtest 'IRC server program drops TLS handshakes on the plain listener without e
     ),
     'runtime can register the real IRC adapter for the plain listener TLS probe';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -2955,7 +2976,7 @@ subtest 'IRC server program uses authoritative hosted-channel state for moderate
     ),
     'runtime can register the mock authoritative adapter';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -3306,7 +3327,7 @@ subtest 'IRC server program authenticates authoritative clients through SASL NOS
     ),
     'runtime can register the mock authoritative adapter for SASL coverage';
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -3525,7 +3546,7 @@ subtest 'IRC server program uses the real IRC adapter for authoritative NIP-29 c
     ok defined $append->{offset}, 'runtime stores seeded authoritative NIP-29 event';
   }
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -3844,7 +3865,7 @@ subtest 'IRC server program rejects non-member JOIN on a closed authoritative ch
     ok defined $append->{offset}, 'runtime stores seeded closed authoritative NIP-29 event';
   }
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -4100,7 +4121,7 @@ subtest 'IRC server program admits an invited user to a closed authoritative cha
     ok defined $append->{offset}, 'runtime stores seeded invite authoritative NIP-29 event';
   }
 
-  my $host = Overnet::Program::Host->new(
+  my $host = _fixture_host(
     command     => [$^X, $program_path, q{server}],
     runtime     => $runtime,
     program_id  => 'overnet.program.irc_server',
@@ -4422,7 +4443,7 @@ if (_run_program_irc_server_group('relay')) {
       ),
       'runtime can register the real authoritative IRC adapter for SASL relay coverage';
 
-    my $host = Overnet::Program::Host->new(
+    my $host = _fixture_host(
       command     => [$^X, $program_path, q{server}],
       runtime     => $runtime,
       program_id  => 'overnet.program.irc_server',
@@ -4764,7 +4785,7 @@ if (_run_program_irc_server_group('relay')) {
         ),
         "$args{name} runtime can register the real authoritative IRC adapter";
 
-      my $host = Overnet::Program::Host->new(
+      my $host = _fixture_host(
         command     => [$^X, $program_path, q{server}],
         runtime     => $runtime,
         program_id  => 'overnet.program.irc_server',
@@ -5831,7 +5852,7 @@ if (_run_program_irc_server_group('relay')) {
         ),
         "$args{name} runtime can register the real authoritative IRC adapter";
 
-      my $host = Overnet::Program::Host->new(
+      my $host = _fixture_host(
         command     => [$^X, $program_path, q{server}],
         runtime     => $runtime,
         program_id  => 'overnet.program.irc_server',
@@ -6362,7 +6383,7 @@ if (_run_program_irc_server_group('relay')) {
         ),
         "$args{name} runtime can register the real authoritative IRC adapter";
 
-      my $host = Overnet::Program::Host->new(
+      my $host = _fixture_host(
         command     => [$^X, $program_path, q{server}],
         runtime     => $runtime,
         program_id  => 'overnet.program.irc_server',
@@ -6803,7 +6824,7 @@ if (_run_program_irc_server_group('relay')) {
         ),
         "$args{name} runtime can register the real authoritative IRC adapter";
 
-      my $host = Overnet::Program::Host->new(
+      my $host = _fixture_host(
         command     => [$^X, $program_path, q{server}],
         runtime     => $runtime,
         program_id  => 'overnet.program.irc_server',
@@ -7408,7 +7429,7 @@ if (_run_program_irc_server_group('relay')) {
         ),
         "$args{name} runtime can register the real authoritative IRC adapter";
 
-      my $host = Overnet::Program::Host->new(
+      my $host = _fixture_host(
         command     => [$^X, $program_path, q{server}],
         runtime     => $runtime,
         program_id  => 'overnet.program.irc_server',

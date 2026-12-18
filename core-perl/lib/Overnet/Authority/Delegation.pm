@@ -163,11 +163,17 @@ sub verify_delegation_grant {
     return _invalid('delegation grant has expired');
   }
 
+  my $activation;
+  if (exists $args{assignment_id}) {
+    return _invalid('invalid hosting assignment') if _validate_hex_pubkey('assignment_id', $args{assignment_id});
+    $activation = {assignment_id => $args{assignment_id}, grant_id => $event->id};
+  }
   return {
     valid    => 1,
     pubkey   => $event->pubkey,
     event_id => $event->id,
     event    => $event->to_hash,
+    ($activation ? (activation => $activation) : ()),
   };
 }
 
@@ -210,26 +216,48 @@ sub verify_delegated_action_grant {
     return _invalid('delegation grant has expired');
   }
 
-  my $expiry_error = _delegated_expiry_error($expires_at, %args);
-  return $expiry_error if $expiry_error;
+  my $error = _admission_error($expires_at, %args);
+  return $error if $error;
   return {valid => 1, pubkey => $args{actor_pubkey}};
 }
 
-sub _delegated_expiry_error {
+sub _admission_error {
   my ($expires_at, %args) = @_;
   my $now = exists $args{now} ? $args{now} : int(time());
   return _invalid('current time is unavailable') if !_valid_time($now);
-  if ($now >= $expires_at) {
-    my $receipt = $args{trusted_acceptance};
-    if ( ref($receipt) ne 'HASH'
-      || ($receipt->{event_id} || q{}) ne $args{event}->id
-      || !_valid_time($receipt->{accepted_at})
-      || $receipt->{accepted_at} >= $expires_at
-      || $receipt->{accepted_at} > $now) {
-      return _invalid('delegation grant has expired');
+  my $receipt = $args{trusted_acceptance};
+  my $named =
+       exists $args{assignment_id}
+    || exists $args{activation}
+    || (ref($receipt) eq 'HASH' && exists $receipt->{assignment_id});
+  if ($named) {
+    return _invalid('invalid hosting assignment') if _validate_hex_pubkey('assignment_id', $args{assignment_id});
+    if (!$args{historical}) {
+      my $activation = $args{activation};
+      return _invalid('grant is not active for this hosting assignment')
+        if ref($activation) ne 'HASH'
+        || ($activation->{assignment_id} // q{}) ne $args{assignment_id}
+        || ($activation->{grant_id}      // q{}) ne $args{grant}->id;
+      return _invalid('delegation grant has expired') if $now >= $expires_at;
+      return;
     }
+    return _invalid('missing original hosting assignment evidence')
+      if ref($receipt) ne 'HASH' || ($receipt->{assignment_id} // q{}) ne $args{assignment_id};
   }
+  return if !$args{historical} && $now < $expires_at;
+  return _invalid('delegation grant has expired')
+    if !_accepted_before_expiry($receipt, $args{event}->id, $now, $expires_at);
   return;
+}
+
+sub _accepted_before_expiry {
+  my ($receipt, $event_id, $now, $expires_at) = @_;
+  return
+       ref($receipt) eq 'HASH'
+    && ($receipt->{event_id} // q{}) eq $event_id
+    && _valid_time($receipt->{accepted_at})
+    && $receipt->{accepted_at} < $expires_at
+    && $receipt->{accepted_at} <= $now;
 }
 
 sub _valid_time {
@@ -440,7 +468,11 @@ Public API entry point.
 
 =head2 verify_delegation_grant
 
-Public API entry point.
+Verify the signed grant against the service's authenticated session. For a
+named object, supply the C<assignment_id> from the verified route used when
+issuing the fresh session identifier. Retain the returned C<activation> only
+in trusted state for that session and object. Never create an activation
+from a received or restored grant alone.
 
 =head2 verify_delegated_action_grant
 
@@ -448,15 +480,21 @@ Checks the binding between an accepted grant and a delegated action, returning
 C<valid> with the effective C<pubkey>, or C<valid =E<gt> 0> and C<reason>.
 Arguments are C<grant>, C<event>, C<actor_pubkey>, C<relay_url>, and C<grant_kind>.
 
-C<grant> and C<event> must be already signature-validated event objects exposing
-C<kind>, C<pubkey>, C<tags>, and C<created_at>. This method checks authorization
-bindings; it does not revalidate their signatures. The caller retains grant
+C<grant> and C<event> must be signature-validated event objects exposing
+C<kind>, C<pubkey>, C<tags>, C<id> and C<created_at>. The grant signature is
+rechecked. The caller retains action validation, grant
 lookup, retention, and application permissions. Expiry excludes the boundary,
 and live verification checks the receiver clock (optional trusted C<now>).
 Historical verification after expiry requires C<trusted_acceptance> containing
 this exact C<event_id> and an C<accepted_at> before expiry. Such evidence must
 come from local admission history, never request content. Callers suppress
 side effects when an already accepted ID is replayed.
+
+For a named object supply the current C<assignment_id> and trusted session
+C<activation>. To verify history set C<historical> and use the original
+assignment and URL with a matching C<assignment_id> in C<trusted_acceptance>.
+Historical verification requires that exact receipt even before grant expiry.
+It never activates a grant or permits a new write.
 
 =head1 DIAGNOSTICS
 

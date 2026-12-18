@@ -167,6 +167,7 @@ subtest 'daemon loads mutable state from the configured state file' => sub {
       policies => [
         {
           policy_id   => 'policy-1',
+          identity_pubkey => $fixture_pubkey,
           identity_id => 'default',
           program_id  => 'irc.bridge',
           locators    => ['irc://irc.example.test/overnet'],
@@ -264,6 +265,7 @@ subtest 'daemon persists mutable session and service-pin state to the configured
 
   my $state = _read_json($state_file);
   is scalar(@{$state->{sessions} || []}), 1, 'persisted state includes the new session';
+  is $state->{sessions}[0]{identity_pubkey}, $fixture_pubkey, 'the public key survives state serialization';
   is $state->{service_pins}{'wss://relay.example.test/auth'}{value},
     ('1' x 64),
     'persisted state includes the first-contact service pin';

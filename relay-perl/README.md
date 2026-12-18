@@ -18,6 +18,82 @@ This distribution owns:
 
 Shared core validation and runtime code live in [core-perl](https://github.com/overnet-project/overnet-perl/tree/main/core-perl).
 
+## What the relay stores
+
+The generic `volunteer-basic` relay accepts up to **10,000 retained events**
+by default. Set `--max-events N` on the CLI or `max_events` in Perl. The
+relay publishes the effective value in `overnet.limits.max_events` in NIP-11.
+The systemd example exposes `OVERNET_RELAY_MAX_EVENTS`.
+
+At capacity, publications that need another slot return `unavailable`.
+They leave existing records intact. Duplicates stay idempotent and a newer
+version of the same addressable record can replace its predecessor. Lowering
+the limit on an existing store preserves all retained records. Increase the
+limit or free space under your retention policy to resume growth. Allow
+extra disk space for the append log, compaction and backups. The event count
+does not bound total disk or memory use or promise a retention period.
+Use the relay admission methods for publications and sync. Raw store writes
+and the inherited test helper `inject_event` bypass these checks.
+
+The file store logs the new event and the ID it replaces in one record.
+After an interrupted append, restart keeps the old version if the record
+is incomplete and the new version if it is complete. Ordinary additions
+remain independent, so authority history survives replay. Older readers
+cannot open logs containing `replace` records. Custom persistent stores
+should implement `replace_event` for the same recovery guarantee.
+
+## Replication and recovery
+
+Sync compares event IDs with a peer. Select peers and filters that may learn
+that inventory. In-process sync uses the relay's anonymous visibility checks
+and requires open query and sync policies for the local inventory. Both modes
+reject protected events and events outside the selected filter before
+republishing. Copying an event gives a replica no signing keys, live
+sessions or authority over a channel.
+
+Check `rejected_ids` and `unresolved_ids` even on a completed pass. Over
+WebSocket, `stored_ids` counts only explicit `accepted: stored` replies.
+The authority relay can accept ordinary messages without that detail.
+Verify a copy at the destination, as in the [canary check](deploy/canary/README.md).
+
+`bin/overnet-relay-backup.pl` makes a **plaintext** recovery copy for the
+same operator. Pause writes and use trusted private storage. The backup
+includes local receipts and may include older records in the append log.
+New stores and backups are owner-only. Protect existing stores separately.
+The tool checks the staged log and signatures of retained events before
+replacing the previous backup. It cannot authenticate local receipts, prove
+that no records are missing or identify the newest backup. Compare a restore
+with independent trusted evidence before resuming authority. Use separate
+encrypted storage where required.
+
+## Hosted channels
+
+The authority CLI and Podman unit keep ordinary content by default. To
+opt into eviction, set `--max-content-events N`. The next ordinary
+publication can drop older content above that limit, including records
+already in the store. Group controls, snapshots and delegation grants are
+retained separately. Plan capacity for that history.
+A generic store with automatic eviction cannot serve as the authority store.
+
+Static channels continue to use their configured authority. For a dedicated
+named deployment, the Perl builder accepts a `naming` option with two trusted
+callbacks and requires a single configured snapshot key.
+
+- `resolve($group_id)` returns a current verified naming result for the
+  provisioned object. Return no route on suspension, clock uncertainty,
+  conflict or incomplete recovery.
+- `activation_for($group_id, $grant_id)` returns the live session activation
+  from the core grant verifier. A restored or republished grant cannot
+  supply this evidence. Issue a fresh session after each reactivation.
+
+The relay checks the assigned key, endpoint, proof lifetime, initial operator
+and historical evidence. It preserves the original classification of snapshots
+and delegated actions even if a key changes roles. The host still owns
+registration, fencing, safe transfer and verification of complete recovery.
+Only use the relay where the deployment enforces the required read access.
+The CLI provides static hosting only. Generic sync and the backup command
+cannot perform a hosting move.
+
 ## Container Deployment
 
 The relay includes a minimal, security-focused container image and rootless

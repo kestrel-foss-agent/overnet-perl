@@ -27,7 +27,7 @@ my $JSON = JSON->new->utf8->canonical;
 
   no Moo;
 
-  sub store { return {}; }
+  sub sync_seed_events { return []; }
 
   sub accept_synced_event { return 1; }
 }
@@ -146,8 +146,10 @@ subtest 'volunteer-basic applies enforced default limits matching what it advert
   is $relay->max_limit,          100,   'default max_limit is set';
   is $relay->default_limit,      100,   'default request limit is set';
   is $relay->max_message_length, 65536, 'default max_message_length is set';
+  is $relay->max_events, 10_000, 'volunteer storage has a finite default';
 
   my $limits = $relay->relay_info->to_hash->{overnet}{limits};
+  is $limits->{max_events}, $relay->max_events, 'metadata exposes the enforced storage cap';
   is $limits->{max_subscriptions}, $relay->max_subscriptions,
     'advertised max_subscriptions equals the enforced value';
   is $limits->{max_filter_limit}, $relay->max_limit,
@@ -533,8 +535,11 @@ subtest 'protected events require author authentication' => sub {
     'protected publish from an authenticated author is accepted';
 
   my $synced = _build_relay();
-  is $synced->accept_synced_event($protected)->{accepted}, 1,
-    'sync ingestion skips the author auth requirement';
+  $synced->_authenticated({1 => {$author->pubkey_hex => 1}});
+  my $result = $synced->accept_synced_event($protected);
+  ok !$result->{accepted} && !$result->{stored}, 'sync cannot borrow author authentication from another connection';
+  is $result->{message}, $rejected->message, 'in-process replication has the same protected-event rule';
+  ok !$synced->store->get_by_id($protected->id), 'no protected event retained by replication';
 };
 
 subtest 'duplicate events are acknowledged without re-storing' => sub {
@@ -544,6 +549,44 @@ subtest 'duplicate events are acknowledged without re-storing' => sub {
   my $ok = _last_message_of_type($relay->_connections->{1}, 'OK');
   ok $ok->accepted, 'duplicate publish is still accepted';
   is $ok->message, 'accepted: duplicate event already stored', 'duplicate outcome is reported';
+};
+
+subtest 'a full volunteer store preserves evidence and rejects net growth' => sub {
+  for my $invalid (0, -1, [], 'many') {
+    like dies { _build_relay(max_events => $invalid) }, qr/max_events/, 'invalid capacity rejected';
+  }
+  my $dir = tempdir(CLEANUP => 1);
+  my $path = "$dir/volunteer.json";
+  my $different = _create_overnet_event(
+    key => $author, kind => 7800, event_type => 'chat.message',
+    object_type => 'chat.channel', object_id => 'irc:local:#other', body => {text => 'other'},
+  );
+  for my $storage (undef, Overnet::Relay::Store::File->new(path => $path)) {
+    my $relay = _build_relay(max_events => 1, ($storage ? (store => $storage) : ()));
+    is $relay->relay_info->to_hash->{overnet}{limits}{max_events}, 1, 'advertises configured capacity';
+    ok $relay->accept_synced_event($valid_event)->{stored}, 'room for the first record';
+    my $receipt = $relay->store->acceptance_for($valid_event->id);
+    my $size = $storage ? -s $path : 0;
+    $relay->_handle_event(1, $different);
+    my $response = _last_message_of_type($relay->_connections->{1}, 'OK');
+    ok !$response->accepted, 'normal publication denied at capacity';
+    like $response->message, qr/\Aunavailable:.*capacity/, 'capacity has a typed outcome';
+    my $result = $relay->accept_synced_event($different);
+    ok !$result->{stored} && !$result->{accepted}, 'sync denied at the same limit';
+    is $result->{message}, $response->message, 'both publication paths return the same reason';
+    ok !$relay->store->get_by_id($different->id), 'refused ID not stored';
+    is $relay->store->acceptance_for($valid_event->id), $receipt, 'original evidence retained';
+    like $relay->accept_synced_event($valid_event)->{message}, qr/duplicate/, 'duplicates remain idempotent';
+    is -s $path, $size, 'denial and duplicate do not grow the log' if $storage;
+  }
+  my $restored = _build_relay(max_events => 1, store => Overnet::Relay::Store::File->new(path => $path));
+  ok !$restored->accept_synced_event($different)->{accepted}, 'restart cannot reset the budget';
+  $restored->store->delete_by_id($valid_event->id);
+  ok $restored->accept_synced_event($different)->{stored}, 'capacity becomes available once space is freed';
+  my $small = _build_relay(store => Overnet::Relay::Store->new(max_events => 1));
+  is $small->relay_info->to_hash->{overnet}{limits}{max_events}, 1, 'stricter underlying limit is honored';
+  ok $small->accept_synced_event($valid_event)->{stored}, 'supplied store takes one event';
+  ok !$small->accept_synced_event($different)->{accepted}, 'relay prevents underlying eviction';
 };
 
 subtest 'addressable state events keep only the newest version' => sub {
@@ -558,10 +601,15 @@ subtest 'addressable state events keep only the newest version' => sub {
   my $newer = _create_overnet_event(%state_args, body => {text => 'new'}, created_at => 1_700_000_100);
   my $stale = _create_overnet_event(%state_args, body => {text => 'mid'}, created_at => 1_700_000_050);
 
-  my $relay = _build_relay();
-  is $relay->accept_synced_event($older)->{stored}, 1, 'first state version is stored';
-  is $relay->accept_synced_event($newer)->{stored}, 1, 'newer state version replaces it';
-  ok !$relay->store->get_by_id($older->id), 'older state version is deleted';
+  my $path = tempdir(CLEANUP => 1) . '/bounded.json';
+  my $bounded = Overnet::Relay::Store::File->new(path => $path, max_events => 1);
+  my $relay = _build_relay(max_events => 1);
+  for my $target ($relay, _build_relay(store => $bounded)) {
+    is $target->accept_synced_event($older)->{stored}, 1, 'first state version is stored';
+    is $target->accept_synced_event($newer)->{stored}, 1, 'newer state version replaces it even at capacity';
+    ok !$target->store->get_by_id($older->id), 'older state version is deleted';
+    is $target->store->event_count, 1, 'replacement uses one slot';
+  }
 
   my $stale_result = $relay->accept_synced_event($stale);
   is $stale_result->{accepted}, 1, 'stale state version is still acknowledged';
@@ -580,6 +628,51 @@ subtest 'addressable state events keep only the newest version' => sub {
   is $relay->accept_synced_event($tie_high)->{message},
     'accepted: newer addressable event already stored',
     'the lexically higher event id loses a created_at tie';
+};
+
+subtest 'interrupted file replacements recover exactly one version and one slot' => sub {
+  my %state = (
+    key => $author, kind => 37800, event_type => 'chat.topic',
+    object_type => 'chat.channel', object_id => 'irc:local:#restart',
+  );
+  my $old = _create_overnet_event(%state, body => {text => 'old'}, created_at => 10);
+  my $new = _create_overnet_event(%state, body => {text => 'new'}, created_at => 20);
+  for my $torn (0, 1) {
+    my $path = tempdir(CLEANUP => 1) . '/state.json';
+    my $open = sub { _build_relay(max_events => 2, store => Overnet::Relay::Store::File->new(path => $path)) };
+    my $relay = $open->();
+    ok $relay->accept_synced_event($old)->{stored}, 'stored the original';
+    my $append = $relay->store->can('_append_record');
+    {
+      no warnings 'redefine';
+      local *Overnet::Relay::Store::File::_append_record = sub {
+        $append->(@_);
+        die "interrupted after first append\n";
+      };
+      like dies { $relay->_handle_event(1, $new) }, qr/interrupted after first append/, 'stopped before acknowledgement';
+    }
+    if ($torn) {
+      # Lose the closing bracket and newline of the last record.
+      truncate $path, (-s $path) - 2 or die "truncate $path: $!";
+    }
+
+    $relay = $open->();
+    my ($retained, $absent) = $torn ? ($old, $new) : ($new, $old);
+    is $relay->store->event_count, 1, 'restart uses one slot';
+    is [map { $_->id } @{$relay->store->all_events}], [$retained->id], 'only the last complete version survives';
+    ok $relay->store->acceptance_for($retained->id), 'retained version has a receipt';
+    ok !$relay->store->acceptance_for($absent->id), 'absent version has no receipt';
+    my $retry = $relay->accept_synced_event($new);
+    ok $retry->{accepted}, 'retry succeeds';
+    is $retry->{stored}, $torn, 'only a torn write requires storing again';
+    is $relay->store->event_count, 1, 'retry uses one slot';
+    ok $relay->accept_synced_event($valid_event)->{stored}, 'an unrelated publication fits in the remaining slot';
+    my $store = $open->()->store;
+    is $store->event_count, 2, 'count survives compaction and restart';
+    ok $store->get_by_id($new->id) && $store->get_by_id($valid_event->id), 'both expected IDs survive';
+    is $store->discarded_state(@state{qw(object_type object_id)}, $author->pubkey_hex),
+      {id => $old->id, created_at => 10}, 'discard evidence survives';
+  }
 };
 
 subtest 'ephemeral and replaceable handling stays available to generic events' => sub {
@@ -603,18 +696,12 @@ subtest 'ephemeral and replaceable handling stays available to generic events' =
   my $new_profile = $author->create_event(kind => 0, tags => [], content => '{"name":"new"}',
     created_at => 1_700_000_100);
 
-  is $relay->_replaceable_conflict_message($valid_event), undef,
-    'non-replaceable events have no replaceable conflicts';
-  is $relay->_replaceable_conflict_message($old_profile), undef,
-    'a replaceable event with no stored version has no conflict';
+  is [$relay->_previous_version($valid_event)], [], 'ordinary event has no version slot';
+  is [$relay->_previous_version($old_profile)], [undef, 'replaceable'], 'empty replaceable slot';
   $relay->store->store($old_profile);
-  is $relay->_replaceable_conflict_message($new_profile), undef,
-    'a newer replaceable event displaces the stored version';
-  ok !$relay->store->get_by_id($old_profile->id), 'the older replaceable version is deleted';
-  $relay->store->store($new_profile);
-  is $relay->_replaceable_conflict_message($old_profile),
-    'accepted: newer replaceable event already stored',
-    'an older replaceable event reports the stored newer version';
+  is [$relay->_previous_version($new_profile)], [$old_profile, 'replaceable'],
+    'a newer replaceable event resolves its predecessor without first deleting it';
+  ok $relay->store->get_by_id($old_profile->id), 'old version retained until the replacement succeeds';
 };
 
 subtest 'REQ limits bound filters and subscriptions' => sub {
@@ -823,7 +910,6 @@ subtest 'sync-style ingestion can skip broadcasting' => sub {
   my $result = $relay->_accept_overnet_event(
     $valid_event,
     apply_rate_limit    => 0,
-    require_author_auth => 0,
     broadcast           => 0,
   );
   is $result->{stored}, 1, 'a non-broadcast ingest still stores the event';

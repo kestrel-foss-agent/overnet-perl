@@ -27,11 +27,52 @@ sub _random_bytes_cb {
   };
 }
 
+subtest 'secret access requires an explicit program or instance policy' => sub {
+  my $runtime = Overnet::Program::Runtime->new(
+    secrets => {map { $_ => 'private' } qw(unconfigured empty audience denied 0)},
+    secret_policies => {
+      empty => {},
+      audience => {allowed_methods => ['adapters.open_session']},
+      denied => {allowed_session_ids => []},
+      '0' => {allowed_session_ids => ['0']},
+    },
+  );
+  my $services = Overnet::Program::Services->new(runtime => $runtime);
+  my $get = sub {
+    my ($name) = @_;
+    return $services->dispatch_request('secrets.get', {name => $name},
+      permissions => ['secrets.read'], session_id => '0');
+  };
+  my $missing = _structured_error { $get->('unknown') };
+  for my $name (qw(unconfigured empty audience denied)) {
+    my $error = _structured_error { $get->($name) };
+    is_deeply $error, $missing, "$name is indistinguishable from an unknown name";
+  }
+  my $handle = $get->('0')->{secret_handle};
+  is $runtime->resolve_secret_handle(session_id => '0', handle_id => $handle->{id})->{value}, 'private',
+    'the authorized instance can resolve before revocation';
+  is $runtime->revoke_secret_handles_for_session(session_id => '0'), 1, 'a literal zero session is revoked';
+  my $error = _structured_error { $runtime->resolve_secret_handle(session_id => '0', handle_id => $handle->{id}) };
+  is $error->{code}, 'protocol.invalid_params', 'the handle cannot survive teardown';
+  $get->('0');
+  is $runtime->rotate_secret(name => '0', value => 'replacement')->{revoked}, 1,
+    'rotating a secret named zero revokes the new handle too';
+  like _structured_error { Overnet::Program::Runtime->new(secret_policies => {
+    token => {allowed_program_ids => ['reader'], allowed_method => ['typo']},
+  }) }, qr/unknown secret policy field/, 'a typo cannot silently remove an audience restriction';
+  for my $bad (0, 1, JSON::true, JSON::false) {
+    like _structured_error { Overnet::Program::Runtime->new(secret_policies => {
+      token => {allowed_program_ids => [$bad]},
+    }) }, qr/non-empty strings/, 'booleans and numbers cannot grant secret access to a similarly named program';
+  }
+};
+
 subtest 'services issue opaque secret handles instead of raw values' => sub {
   my $runtime = Overnet::Program::Runtime->new(
     secrets => {
       'api-token' => 'top-secret',
     },
+    secret_policies => {'api-token' => {allowed_program_ids => ['secrets.program']}},
     now_cb => sub {1_700_000_000_000},
   );
   my $services = Overnet::Program::Services->new(runtime => $runtime);
@@ -56,6 +97,7 @@ subtest 'runtime resolves issued handles only inside the owning audience and bef
     secrets => {
       'api-token' => 'top-secret',
     },
+    secret_policies => {'api-token' => {allowed_program_ids => ['secrets.program']}},
     now_cb               => sub {$now},
     secret_handle_ttl_ms => 1_000,
     random_bytes_cb      => _random_bytes_cb(),
@@ -139,6 +181,7 @@ subtest 'abnormal session teardown revokes outstanding secret handles' => sub {
     secrets => {
       'api-token' => 'top-secret',
     },
+    secret_policies => {'api-token' => {allowed_program_ids => ['secrets.program']}},
     now_cb               => sub {$now},
     secret_handle_ttl_ms => 300_000,
     random_bytes_cb      => _random_bytes_cb(),
@@ -307,6 +350,7 @@ subtest 'rotation and session revocation invalidate previously issued handles' =
     secrets => {
       'api-token' => 'v1-secret',
     },
+    secret_policies => {'api-token' => {allowed_program_ids => ['rotate.program']}},
     now_cb          => sub {1_700_000_000_000},
     random_bytes_cb => _random_bytes_cb(),
   );
@@ -420,12 +464,14 @@ subtest 'instance issues secret handles through protocol without returning plain
     secrets => {
       'api-token' => 'top-secret',
     },
+    secret_policies => {'api-token' => {allowed_program_ids => ['secrets.example']}},
     now_cb          => sub {1_700_000_000_000},
     random_bytes_cb => _random_bytes_cb(),
   );
   my $services = Overnet::Program::Services->new(runtime => $runtime);
   my $instance = Overnet::Program::Instance->new(
     supported_protocol_versions => ['0.1'],
+    program_id                  => 'secrets.example',
     permissions                 => ['secrets.read'],
     service_handler             => $services,
   );
@@ -459,7 +505,7 @@ subtest 'instance issues secret handles through protocol without returning plain
     'protocol response returns opaque handle';
 
   my $resolved = $runtime->resolve_secret_handle(
-    session_id => 'instance-1',
+    session_id => $instance->instance_id,
     program_id => 'secrets.example',
     handle_id  => $response->{send}{result}{secret_handle}{id},
   );
@@ -474,7 +520,7 @@ subtest 'instance issues secret handles through protocol without returning plain
 
   my $error = _structured_error {
     $runtime->resolve_secret_handle(
-      session_id => 'instance-1',
+      session_id => $instance->instance_id,
       program_id => 'secrets.example',
       handle_id  => $response->{send}{result}{secret_handle}{id},
     );
@@ -663,6 +709,7 @@ subtest 'secret handle lifecycle covers policy and expiry checks' => sub {
 subtest 'random handle generation validates its sources' => sub {
   my $fixed = Overnet::Program::SecretProvider->new(
     secrets         => {name => 'value'},
+    secret_policies => {name => {allowed_session_ids => ['s']}},
     random_bytes_cb => sub { my ($length) = @_; return 'a' x $length },
   );
   my $issued = $fixed->issue_secret_handle(session_id => 's', name => 'name');
@@ -670,6 +717,7 @@ subtest 'random handle generation validates its sources' => sub {
   my $broken_error = _secrets_error {
     Overnet::Program::SecretProvider->new(
       secrets         => {name => 'value'},
+      secret_policies => {name => {allowed_session_ids => ['s']}},
       random_bytes_cb => sub { return 'short' },
     )->issue_secret_handle(session_id => 's', name => 'name');
   };
@@ -709,6 +757,10 @@ subtest 'resolve policy rows and helper internals' => sub {
     );
   };
   ok($may_resolve->(), 'a fully matching context may resolve');
+  for my $field (qw(session_id program_id purpose)) {
+    ok(!$may_resolve->(handle => {name => 'irc.password', session_id => 'session-2', $field => 'other'}),
+      "caller allowlist cannot override a handle's original $field");
+  }
   ok(!$may_resolve->(handle => {name => 'absent', session_id => 'session-2'}),
     'handles for removed secrets may not resolve');
   ok(!$may_resolve->(session_id => 'session-3',
@@ -728,6 +780,7 @@ subtest 'resolve policy rows and helper internals' => sub {
 
   my $collider = Overnet::Program::SecretProvider->new(
     secrets         => {name => 'value'},
+    secret_policies => {name => {allowed_session_ids => ['s']}},
     random_bytes_cb => sub { my ($length) = @_; return 'a' x $length },
   );
   ok($collider->issue_secret_handle(session_id => 's', name => 'name'),
@@ -741,6 +794,7 @@ subtest 'resolve policy rows and helper internals' => sub {
 
   my $mixed = Overnet::Program::SecretProvider->new(
     secrets => {'a.secret' => 'v1', 'b.secret' => 'v2'},
+    secret_policies => {'a.secret' => {allowed_session_ids => ['session-a']}, 'b.secret' => {allowed_session_ids => ['session-b']}},
   );
   $mixed->issue_secret_handle(session_id => 'session-a', name => 'a.secret');
   $mixed->issue_secret_handle(session_id => 'session-b', name => 'b.secret');

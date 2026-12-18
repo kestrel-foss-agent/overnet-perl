@@ -138,31 +138,15 @@ sub _daemon_agent {
 
 sub _build_daemon_agent {
   my ($config, $state_store) = @_;
-  my $mutable_state = _daemon_mutable_state($config, $state_store);
-  return Overnet::Auth::Agent->new(%{$config->agent_args(state => $mutable_state)}, _state_writer_arg($state_store),);
-}
-
-sub _daemon_mutable_state {
-  my ($config, $state_store) = @_;
-  my $mutable_state = $config->mutable_state;
-  if ($state_store) {
-    my $loaded_state = $state_store->load_state;
-    croak "Configured auth state is missing; restore it or explicitly provision a new state store\n"
-      if !defined $loaded_state;
-    $mutable_state = $loaded_state;
-  }
-  return $mutable_state;
-}
-
-sub _state_writer_arg {
-  my ($state_store) = @_;
-  if (!(ref($state_store))) {
-    return;
-  }
-  return (
+  return Overnet::Auth::Agent->new($config->agent_args) if !$state_store;
+  my $state = $state_store->load_state;
+  croak "Configured auth state is missing; restore it or explicitly provision a new state store\n"
+    if !defined $state;
+  return Overnet::Auth::Agent->new(
+    %{$config->agent_args(state => $state)},
     state_writer => sub {
-      my ($state) = @_;
-      return $state_store->save_state(state => $state);
+      my ($updated) = @_;
+      return $state_store->save_state(state => $updated);
     },
   );
 }

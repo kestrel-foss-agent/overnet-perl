@@ -32,8 +32,8 @@ sub BUILDARGS {
     croak 'local_relay or local_url is required';
   }
   if ($args{local_relay}) {
-    if (!($args{local_relay}->can('store') && $args{local_relay}->can('accept_synced_event'))) {
-      croak 'local_relay must support store and accept_synced_event';
+    if (!($args{local_relay}->can('sync_seed_events') && $args{local_relay}->can('accept_synced_event'))) {
+      croak 'local_relay must support sync_seed_events and accept_synced_event';
     }
   }
   if (defined $args{local_url}) {
@@ -232,6 +232,7 @@ sub _fetch_and_store_needed_events {
   $args{state}{fetched} = $fetched;
 
   my $store_result = $self->_store_fetched_events(
+    filter          => $args{request}{neg_filter},
     fetched_events  => $fetched,
     requested_ids   => \@need_ids,
     local_relay     => $args{request}{local_relay},
@@ -277,7 +278,7 @@ sub _build_local_negentropy {
 
   my $events =
       $args{local_relay}
-    ? $args{local_relay}->store->query([$args{filter}])
+    ? $args{local_relay}->sync_seed_events($args{filter})
     : $self->_query_local_events_from_url(%args);
 
   for my $event (@{$events}) {
@@ -350,6 +351,7 @@ sub _collect_local_seed_events {
 
 sub _fetch_remote_events {
   my ($self, %args) = @_;
+  my %requested = map { $_ => 1 } @{$args{need_ids}};
   my %fetched;
   my $done = _callback_waiter(
     timeout_seconds => $self->timeout_seconds,
@@ -362,7 +364,9 @@ sub _fetch_remote_events {
       if ($reply_sub_id ne $args{subscription_id}) {
         return;
       }
-      $fetched{$event->id} = $event;
+      if ($requested{$event->id}) {
+        $fetched{$event->id} = $event;
+      }
     }
   );
 
@@ -385,12 +389,22 @@ sub _fetch_remote_events {
 
 sub _store_fetched_events {
   my ($self, %args) = @_;
-
-  if ($args{local_relay}) {
-    return _store_fetched_events_in_relay(%args);
+  my (@eligible, @denied);
+  for my $id (@{$args{requested_ids}}) {
+    my $event = $args{fetched_events}{$id} or next;
+    if ($event->is_protected || !$args{filter}->matches($event)) {
+      push @denied, $id;
+    } else {
+      push @eligible, $id;
+    }
   }
-
-  return $self->_publish_fetched_events_to_url(%args);
+  $args{requested_ids} = \@eligible;
+  my $result =
+    $args{local_relay}
+    ? _store_fetched_events_in_relay(%args)
+    : $self->_publish_fetched_events_to_url(%args);
+  $result->{rejected_ids} = [sort (@denied, @{$result->{rejected_ids}})];
+  return $result;
 }
 
 sub _store_fetched_events_in_relay {
@@ -567,6 +581,12 @@ The local side may be provided either as an in-process C<local_relay>
 object or as a live relay URL in C<local_url>. When C<local_url> is used,
 the sync helper seeds the local negentropy set via a one-shot REQ and
 publishes fetched events back into the local relay over WebSocket.
+
+The in-process relay must provide C<sync_seed_events> and
+C<accept_synced_event>. Both paths recheck fetched events against the
+configured filter and report protected or out-of-scope data in
+C<rejected_ids> before attempting publication. Synchronization conveys
+neither author authentication nor trusted acceptance evidence.
 
 =head1 SUBROUTINES/METHODS
 

@@ -29,6 +29,7 @@ has now_cb                => (is => 'ro', reader   => '_now_cb');
 has config                => (is => 'ro', reader   => '_raw_config');
 has config_description    => (is => 'ro', reader   => '_raw_config_description');
 has next_session_id       => (is => 'rw', accessor => '_next_session_id_value');
+has active_instances      => (is => 'ro', reader   => '_active_instances');
 has adapter_sessions      => (is => 'rw', accessor => '_adapter_sessions');
 has timers                => (is => 'rw', accessor => '_timers');
 has emitted_items         => (is => 'rw', accessor => '_emitted_items');
@@ -69,6 +70,7 @@ sub BUILDARGS {
     config                => _clone_json($config),
     config_description    => _clone_json($config_description),
     next_session_id       => 1,
+    active_instances      => {},
     adapter_sessions      => {},
     timers                => {},
     emitted_items         => [],
@@ -434,6 +436,15 @@ sub adapter_session_ids {
   return [sort keys %{$self->{adapter_sessions}}];
 }
 
+sub claim_instance {
+  my ($self, $id) = @_;
+  _require_string_arg(instance_id => $id);
+  croak "instance_id already in use\n" if $self->{active_instances}{$id};
+  my $reservation = {};
+  $self->{active_instances}{$id} = $reservation;
+  return $reservation;
+}
+
 sub release_session_resources {
   my ($self, %args) = @_;
   my $session_id = _require_string_arg(session_id => $args{session_id});
@@ -496,6 +507,7 @@ sub release_session_resources {
   # without an orderly runtime.shutdown, so revoke its outstanding secret
   # handles rather than leaving them live until TTL expiry (services spec 5.10).
   $released{secret_handles_revoked} = $self->revoke_secret_handles_for_session(session_id => $session_id);
+  delete $self->{active_instances}{$session_id};
 
   return \%released;
 }
@@ -667,9 +679,10 @@ sub open_subscription {
   }
 
   my $subscription = Overnet::Program::Subscription->new(
-    session_id      => $session_id,
-    subscription_id => $subscription_id,
-    query           => $query,
+    session_id            => $session_id,
+    subscription_id       => $subscription_id,
+    query                 => $query,
+    read_private_messages => $args{read_private_messages},
   );
   $self->{subscriptions}{$session_id}{$subscription_id} = $subscription;
 
@@ -936,6 +949,7 @@ sub accept_emitted_private_message {
   $self->_record_emitted_item(
     item_type => 'private_message',
     data      => $stored,
+    emitter   => $args{session_id},
   );
 
   my $result = {accepted => JSON::true,};
@@ -1094,6 +1108,7 @@ sub _queue_subscription_notifications_for_item {
         item_type    => $item_type,
         event        => $event,
         data         => $data,
+        emitter      => $args{emitter},
       );
     }
   }
@@ -1110,6 +1125,9 @@ sub _queue_subscription_notification_if_match {
   my $data         = $args{data};
 
   if (!(ref($data) eq 'HASH')) {
+    return 0;
+  }
+  if ($item_type eq 'private_message' && !$subscription->may_receive_private_message($args{emitter})) {
     return 0;
   }
   if (
@@ -1154,6 +1172,7 @@ sub _record_emitted_item {
   $self->_queue_subscription_notifications_for_item(
     item_type => $item_type,
     data      => $data,
+    emitter   => $args{emitter},
     (exists $args{event} ? (event => $args{event}) : ()),
   );
 
@@ -1569,6 +1588,12 @@ Public API entry point.
 =head2 adapter_session_ids
 
 Public API entry point.
+
+=head2 claim_instance
+
+Reserves a session identifier until the host releases its resources. The
+instance holds only a weak reference to this reservation, so releasing it
+also disconnects the old instance from runtime services.
 
 =head2 release_session_resources
 

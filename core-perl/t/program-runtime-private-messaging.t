@@ -131,7 +131,7 @@ subtest 'services accept encrypted private messages and deliver matching subscri
         overnet_oid => 'irc:local:dm:bob',
       },
     },
-    permissions => ['subscriptions.read'],
+    permissions => ['subscriptions.read', 'private_messages.read'],
     session_id  => 'session-1',
   );
   is $open->{subscription_id}, 'dm-bob', 'private-message subscription opens';
@@ -164,6 +164,48 @@ subtest 'services accept encrypted private messages and deliver matching subscri
   is $notifications->[0]{params}{data}{decrypted_rumor}{content}{body}{text},
     'hello in private',
     'notification data preserves decrypted body text';
+};
+
+subtest 'only explicitly trusted readers can receive other private messages or history' => sub {
+  my $runtime  = Overnet::Program::Runtime->new;
+  my $services = Overnet::Program::Services->new(runtime => $runtime);
+  my $open = sub {
+    my ($session, $query, @extra) = @_;
+    $services->dispatch_request(
+      'subscriptions.open',
+      {subscription_id => 'dm', query => $query, permissions => ['private_messages.read']},
+      permissions => ['subscriptions.read', @extra], session_id => $session,
+    );
+  };
+  $open->('writer', {});
+  $open->('reader', {});
+  $open->('filtered', {overnet_oid => 'irc:local:dm:bob'});
+  for my $candidate (_private_message_candidate(), _opaque_private_message_candidate()) {
+    $services->dispatch_request(
+      'overnet.emit_private_message',
+      {message => $candidate, session_id => 'reader'},
+      permissions => ['overnet.emit_private_message'], session_id => 'writer',
+    );
+  }
+  is scalar @{$runtime->drain_runtime_notifications('writer')}, 2, 'live echo reaches the emitting instance';
+  $open->('late', {});
+  for my $session (qw(reader filtered late)) {
+    is_deeply $runtime->drain_runtime_notifications($session), [], "$session receives neither bodies nor metadata";
+  }
+  $runtime->release_session_resources(session_id => 'writer');
+  $open->('writer', {});
+  is_deeply $runtime->drain_runtime_notifications('writer'), [], 'reusing the instance name cannot recover history';
+  $open->('trusted', {}, 'private_messages.read');
+  is scalar @{$runtime->drain_runtime_notifications('trusted')}, 2, 'trusted reader can replay both message forms';
+
+  my $params = {stream => $runtime->emitted_stream_name('private_message'), permissions => ['private_messages.read']};
+  my $error = _structured_error {
+    $services->dispatch_request('events.read', $params, permissions => ['events.read'], session_id => 'reader');
+  };
+  is $error->{code}, 'runtime.permission_denied', 'generic stream reads cannot reveal private history';
+  my $read = $services->dispatch_request('events.read', $params,
+    permissions => ['events.read', 'private_messages.read'], session_id => 'trusted');
+  is scalar @{$read->{entries}}, 2, 'trusted reader can read private history';
 };
 
 subtest 'services reject relay-carried private intent encoded as a public core event' => sub {
@@ -224,7 +266,7 @@ subtest 'services accept opaque endpoint-blind private messages without decrypte
         overnet_oid => 'irc:local:dm:bob',
       },
     },
-    permissions => ['subscriptions.read'],
+    permissions => ['subscriptions.read', 'private_messages.read'],
     session_id  => 'session-opaque',
   );
   is $open->{subscription_id}, 'dm-bob-opaque', 'opaque private-message subscription opens';

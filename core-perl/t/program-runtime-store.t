@@ -295,6 +295,21 @@ subtest 'services enforce storage permissions' => sub {
   is $error->{details}{required_permission}, 'storage.read',              'storage.get reports required permission';
 };
 
+subtest 'programs cannot append to runtime acceptance streams' => sub {
+  my $runtime  = Overnet::Program::Runtime->new;
+  my $services = Overnet::Program::Services->new(runtime => $runtime);
+  for my $type (qw(event state capability private_message)) {
+    my $stream = $runtime->emitted_stream_name($type);
+    my $error;
+    eval {
+      $services->dispatch_request('events.append', {stream => $stream, event => {}}, permissions => ['events.append']);
+      1;
+    } or $error = $@;
+    is $error->{code}, 'runtime.permission_denied', "direct append to $stream is denied";
+    is_deeply $runtime->read_events(stream => $stream)->{entries}, [], 'no unvalidated entry was stored';
+  }
+};
+
 subtest 'accepted emitted outputs are exposed through runtime event streams' => sub {
   my $runtime  = Overnet::Program::Runtime->new;
   my $services = Overnet::Program::Services->new(runtime => $runtime);

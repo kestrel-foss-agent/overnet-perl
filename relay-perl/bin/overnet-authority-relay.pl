@@ -183,9 +183,9 @@ Usage: overnet-authority-relay.pl [options]
   --relay-url URL
   --grant-kind KIND
   --store-file PATH
-  --max-content-events N     bound retained non-authoritative events (never evicts
-                             group state, snapshots, or delegation grants)
-  --snapshot-pubkey PUBKEY   (repeatable; without it all 39xxx snapshots are rejected)
+  --max-content-events N     evict older ordinary content above N events (opt-in)
+                             retain group state, snapshots and grants separately
+  --snapshot-pubkey PUBKEY   trusted snapshot signer (repeatable, none by default)
   --health-file PATH
   --log-file PATH
   --help

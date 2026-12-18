@@ -42,6 +42,12 @@ subtest 'only pinned snapshots or completely scoped delegated metadata are eligi
   my @events = ($metadata,order_event('5',39002),order_event('6',9022),order_event('7',9009),order_event('8',9002));
   is order(\@events), [map {$_->{id}} @events[0,3,4,2,1]], 'deterministic phases for metadata, actions and snapshots';
   is order([$metadata,order_event('5',9021)], {'a' x 64 => 1}), ['5' x 64, '3' x 64], 'a pinned metadata snapshot stays in snapshot phase';
+  my $earlier = {%{$metadata}, id => '1' x 64};
+  my $ordered = Overnet::Authority::HostedChannel::ordered_events(
+    [$metadata, order_event('5', 9021), $earlier], snapshot_ids => {$metadata->{id} => 1},
+  );
+  is [map { $_->{id} } @{$ordered}], ['1' x 64, '5' x 64, '3' x 64],
+    'one signer can have delegated metadata and a later snapshot in different assignments';
   my $key = Net::Nostr::Key->new;
   my $signed = $key->create_event(kind=>9000,created_at=>10,tags=>[],content=>q{});
   is Overnet::Authority::HostedChannel::ordered_events([$signed])->[0]->id,$signed->id,'native event objects also order';

@@ -48,6 +48,7 @@ sub _spawn_relay_process {
     'https://example.invalid/overnet-relay', '--version',
     '0.1.0-test',                            '--max-negentropy-sessions',
     4, (defined $args{store_file} ? ('--store-file', $args{store_file}) : ()),
+    (defined $args{max_events} ? ('--max-events', $args{max_events}) : ()),
   );
 
   close $stdin;
@@ -209,7 +210,7 @@ ok -f $relay_backup_script, 'relay backup script exists';
 
 subtest 'relay process serves NIP-11 and supports live publish/query over WebSocket' => sub {
   my $port = _free_port();
-  my $proc = _spawn_relay_process(port => $port);
+  my $proc = _spawn_relay_process(port => $port, max_events => 1);
   eval {
     _wait_for_relay_ready($port);
 
@@ -224,6 +225,7 @@ subtest 'relay process serves NIP-11 and supports live publish/query over WebSoc
     );
     like $response, qr/\AHTTP\/1\.[01]\ 200\ /mx, 'NIP-11 endpoint returns HTTP 200';
     my $body = _decode_http_json_body($response);
+    is $body->{overnet}{limits}{max_events}, 1, 'live NIP-11 reports the configured storage cap';
     ok grep($_ == 77, @{$body->{supported_nips} || []}), 'NIP-11 metadata includes NIP-77';
     ok grep($_ eq 'overnet.events.sync', @{$body->{overnet}{capabilities} || []}),
       'NIP-11 metadata includes overnet.events.sync';

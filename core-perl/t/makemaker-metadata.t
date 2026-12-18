@@ -1,6 +1,7 @@
 use strictures 2;
 
 use Cwd qw(getcwd);
+use ExtUtils::Manifest qw(maniread);
 use File::Spec;
 use FindBin;
 use Test2::V0;
@@ -117,6 +118,16 @@ is(
   },
   'default test suite stays CPAN-safe',
 );
+
+my $manifest = maniread(File::Spec->catfile($FindBin::Bin, '..', 'MANIFEST'));
+my @required = split / /, $args->{test}{TESTS};
+for my $directory (qw(program-fixtures fixtures/naming)) {
+  my $path = File::Spec->catdir($FindBin::Bin, $directory);
+  opendir my $files, $path or die "Cannot open $path: $!";
+  push @required, map { "t/$directory/$_" } grep { /[.](?:pl|json)\z/ } readdir $files;
+  closedir $files;
+}
+is [sort grep { !exists $manifest->{$_} } @required], [], 'standalone tests and their helpers ship in the distribution';
 
 done_testing;
 

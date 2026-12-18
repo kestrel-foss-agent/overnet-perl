@@ -137,7 +137,8 @@ subtest 'constructor and accessor validation' => sub {
 
 subtest 'adapter session validation and secret slots' => sub {
   my $runtime = Overnet::Program::Runtime->new(
-    secret_provider => Overnet::Program::SecretProvider->new(secrets => {password => 'hunter2'}),
+    secret_provider => Overnet::Program::SecretProvider->new(secrets => {password => 'hunter2'},
+      secret_policies => {password => {allowed_program_ids => ['irc.bridge']}}),
   );
   $runtime->register_adapter(adapter_id => 'mock', adapter => t::runtime_edges::Adapter->new);
 

@@ -7,6 +7,7 @@ extends 'Overnet::Relay::Store';
 
 use Carp           qw(croak);
 use English        qw(-no_match_vars);
+use Fcntl          qw(O_APPEND O_CREAT O_WRONLY);
 use File::Basename qw(dirname);
 use File::Path     qw(make_path);
 use JSON           ();
@@ -21,7 +22,7 @@ our $VERSION = '0.001';
 my $JSON = JSON->new->utf8->canonical;
 
 # Persistence is an append-structured log so that storing N events costs O(N)
-# total instead of O(N^2): each accepted event or deletion appends one record
+# total instead of O(N^2): each addition, replacement or deletion appends one record
 # rather than rewriting the whole store. The log is periodically compacted back
 # to one record per live event so the file stays bounded under churn.
 my $COMPACT_MIN_RECORDS = 128;
@@ -31,8 +32,9 @@ has path => (is => 'rw');
 
 around new => sub {
   my ($orig, $class, @args) = @_;
-  my %args = _constructor_args_hash(@args);
-  my $path = delete $args{path};
+  my %args             = _constructor_args_hash(@args);
+  my $path             = delete $args{path};
+  my $require_complete = delete $args{require_complete};
 
   if (!(defined $path && !ref($path) && length($path))) {
     croak 'path is required';
@@ -42,12 +44,13 @@ around new => sub {
   $self->path($path);
   $self->{_records_on_disk} = 0;
   $self->{_needs_rewrite}   = 0;
-  $self->_load_from_disk;
+  $self->_load_from_disk($require_complete);
   return $self;
 };
 
 for my $method (
-  qw(store delete_by_id clear query all_events get_by_id find_addressable find_replaceable acceptance_for discarded_state discarded_removal)
+  qw(store replace_event delete_by_id clear query all_events get_by_id
+  find_addressable find_replaceable acceptance_for discarded_state discarded_removal)
 ) {
   around $method => sub {
     my ($orig, $self, @args) = @_;
@@ -65,13 +68,47 @@ sub _constructor_args_hash {
   die "constructor arguments must be a hash or hash reference\n";
 }
 
+sub _addition {
+  my ($event, $accepted_at, $assignment_id) = @_;
+  return [q{+}, $event->to_hash, $accepted_at, (defined $assignment_id ? ($assignment_id) : ())];
+}
+
 sub store {
-  my ($self, $event, $accepted_at) = @_;
+  my ($self, $event, $accepted_at, $assignment_id) = @_;
   return 0 if $self->get_by_id($event->id);
-  $self->_persist_record([q{+}, $event->to_hash, $accepted_at]);
+  $self->_check_acceptance($accepted_at, $assignment_id);
+  $self->_persist_record(_addition($event, $accepted_at, $assignment_id));
   local $self->{_storing} = 1;    ## no critic (Variables::ProhibitLocalVars) -- Restore the nested persistence guard on exception.
-  my $stored = Overnet::Relay::Store::store($self, $event, $accepted_at);
+  my $stored = Overnet::Relay::Store::store($self, $event, $accepted_at, $assignment_id);
   $self->_maybe_compact;
+  return $stored;
+}
+
+sub replace_event {
+  my ($self, $old_id, $event, $accepted_at) = @_;
+  return 0 if !defined $old_id || ref $old_id || $self->get_by_id($event->id);
+  my $old = $self->get_by_id($old_id);
+  return 0 if !$old || $old->kind != $event->kind || $old->pubkey ne $event->pubkey;
+  if ($event->is_addressable) {
+    return 0 if $old->d_tag ne $event->d_tag;
+  } elsif (!$event->is_replaceable) {
+    return 0;
+  }
+  $self->_check_acceptance($accepted_at);
+
+  # Only an explicit replacement retires a version. Ordinary additions can
+  # represent distinct authority records at the same Nostr coordinate.
+  if (!$self->{_replaying}) {
+    $self->_persist_record(['replace', $old_id, $event->to_hash, $accepted_at]);
+  }
+
+  # The entire change is durable. Free the slot before inserting so even a
+  # bounded store cannot evict an unrelated event during the swap.
+  Overnet::Relay::Store::delete_by_id($self, $old_id);
+  my $stored = Overnet::Relay::Store::store($self, $event, $accepted_at);
+  if (!$self->{_replaying}) {
+    $self->_maybe_compact;
+  }
   return $stored;
 }
 
@@ -97,10 +134,11 @@ sub clear {
 }
 
 sub _load_from_disk {
-  my ($self) = @_;
+  my ($self, $require_complete) = @_;
   local $self->{_replaying} = 1;    ## no critic (Variables::ProhibitLocalVars) -- Replay must never append, including nested eviction.
   my $path = $self->{path};
   if (!-e $path) {
+    croak "Missing relay store file $path" if $require_complete;
     return 1;
   }
 
@@ -131,7 +169,7 @@ sub _load_from_disk {
 
       # A torn final line can result from a crash mid-append; tolerate it but
       # treat any earlier undecodable line as genuine corruption.
-      if ($index == $#lines && $raw !~ /\n\z/mxs) {
+      if (!$require_complete && $index == $#lines && $raw !~ /\n\z/mxs) {
         next;
       }
       croak "Invalid relay store file $path: $EVAL_ERROR";
@@ -162,10 +200,14 @@ sub _replay_record {
   }
   if (!ref($tag) && $tag eq q{+} && ref($decoded->[1]) eq 'HASH') {
     Overnet::Core::Nostr::Event->assert_wire_types($decoded->[1]);
-    croak 'Invalid acceptance time'
-      if defined($decoded->[2])
-      && (ref($decoded->[2]) || $decoded->[2] !~ /\A[0-9]+\z/mxs);
-    Overnet::Relay::Store::store($self, Net::Nostr::Event->from_wire($decoded->[1]), $decoded->[2]);
+    Overnet::Relay::Store::store($self, Net::Nostr::Event->from_wire($decoded->[1]), $decoded->[2], $decoded->[3]);
+    return 1;
+  }
+  if (!ref($tag) && $tag eq 'replace' && @{$decoded} == 4) {
+    my (undef, $old_id, $wire, $accepted_at) = @{$decoded};
+    Overnet::Core::Nostr::Event->assert_wire_types($wire);
+    $self->replace_event($old_id, Net::Nostr::Event->from_wire($wire), $accepted_at)
+      or croak "Invalid replacement in relay store file $path";
     return 1;
   }
   if (!ref($tag) && $tag eq q{-} && defined $decoded->[1] && !ref($decoded->[1])) {
@@ -232,8 +274,9 @@ sub _append_record {
   my $path = $self->{path};
   $self->_ensure_directory($path);
 
-  open my $fh, '>>:raw', $path
+  sysopen my $fh, $path, O_WRONLY | O_APPEND | O_CREAT, oct('0600')
     or croak "Can't open relay store file $path for appending: $OS_ERROR";
+  binmode $fh, ':raw';
   _write_payload($fh, $JSON->encode($entry) . "\n", "relay store file $path", 'append to');
   $self->_sync_directory;
   return 1;
@@ -245,7 +288,8 @@ sub _compact_to_disk {
   $self->_ensure_directory($path);
 
   # uncoverable branch true reason: all_events always returns an array reference
-  my @records = map { $JSON->encode([q{+}, $_->to_hash, $self->{_accepted_at}{$_->id}]) } @{$self->all_events || []};
+  my @records = map { $JSON->encode(_addition($_, $self->{_accepted_at}{$_->id}, $self->{_assignments}{$_->id})) }
+    @{$self->all_events || []};
   if (keys %{$self->{_discarded_states} || {}} || keys %{$self->{_discarded_removals} || {}}) {
     push @records,
       $JSON->encode(
@@ -306,7 +350,7 @@ sub _ensure_directory {
   my ($self, $path) = @_;
   my $dir = dirname($path);
   if (!-d $dir) {
-    make_path($dir);
+    make_path($dir, {mode => oct('0700')});
   }
   return 1;
 }
@@ -328,8 +372,8 @@ Version 0.001.
 =head1 DESCRIPTION
 
 Persists relay events to disk while preserving the L<Net::Nostr::RelayStore>
-API. Persistence is append-structured: each accepted event or deletion appends
-one JSON-lines record rather than rewriting the whole store, so ingesting N
+API. Each addition, replacement or deletion appends one JSON-lines record.
+The store avoids a full rewrite on each change, so ingesting N
 events costs O(N) total instead of O(N^2). The log is compacted back to one
 record per live event once it outgrows the live set, keeping the file bounded
 under churn. The legacy single-JSON-array format is still read, and is
@@ -339,7 +383,9 @@ normalized to the record log on the first subsequent write.
 
 =head2 new
 
-Creates a file-backed store.
+Creates a file-backed store. New files are owner-only. Set C<require_complete>
+for a backup check that rejects missing files and torn final records. Normal
+recovery tolerates an interrupted final append.
 
 =head2 path
 
@@ -368,6 +414,13 @@ the store to recover its durable state before making authorization decisions.
 
 Stores an event and appends a persistence record if the event was accepted.
 
+=head2 replace_event
+
+C<replace_event($old_id, $event, $accepted_at)> commits the admitted event
+and removal of its predecessor in one log record. Returns false for a
+duplicate event or a predecessor outside the event's replacement slot.
+The relay selects the winning version before calling this method.
+
 =head2 delete_by_id
 
 Deletes an event and appends a tombstone record if an event was removed.
@@ -390,7 +443,7 @@ Requires L<JSON> and L<Net::Nostr::RelayStore>.
 
 =head1 INCOMPATIBILITIES
 
-None known.
+Older readers reject logs containing the new C<replace> record.
 
 =head1 BUGS AND LIMITATIONS
 

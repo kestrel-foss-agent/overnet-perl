@@ -13,6 +13,10 @@ subtest 'relay help exposes profile contract controls' => sub {
   my $result = _run($^X, $relay_script, '--help');
 
   is $result->{exit}, 0, 'help exits successfully';
+  like $result->{stdout}, qr/--max-events\b/mx, 'help exposes the admission limit';
+  my $invalid = _run($^X, $relay_script, '--max-events', '0');
+  isnt $invalid->{exit}, 0, 'zero storage is not an unlimited override';
+  like $invalid->{stderr}, qr/max.events/, 'bad limit is explained';
   like $result->{stdout}, qr/--profile-contract\b/mx,        'help exposes profile contract file option';
   like $result->{stdout}, qr/--profile-contract-policy\b/mx, 'help exposes profile contract policy option';
 };

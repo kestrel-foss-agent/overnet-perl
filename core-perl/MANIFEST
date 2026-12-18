@@ -53,6 +53,7 @@ MANIFEST			This list of files
 MANIFEST.SKIP
 t/fixtures/naming/normalization.json
 t/fixtures/naming/resolution.json
+t/fixtures/naming/transfer.json
 t/naming.t
 README.md
 t/00-load-program-runtime.t
@@ -69,6 +70,7 @@ t/auth-native-messaging.t
 t/auth-readme.t
 t/auth-socket-io.t
 t/auth-state-store.t
+t/auth-write-all.t
 t/auth-fixtures.t
 t/authority-delegation.t
 t/authority-hosted-channel.t
@@ -132,6 +134,7 @@ t/profile-contract.t
 t/program-fixtures/host-happy-program.pl
 t/program-fixtures/host-invalid-program.pl
 t/program-fixtures/host-silent-program.pl
+t/program-fixtures/host-stderr-exit-program.pl
 t/program-fixtures/host-truncated-program.pl
 t/program-fixtures/host-version-mismatch-program.pl
 t/program-host.t

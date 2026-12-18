@@ -38,6 +38,32 @@ sub _ids {
   return [sort map { $_->id } @{$store->all_events || []}];
 }
 
+subtest 'assignment evidence is local, immutable and survives file compaction' => sub {
+  my $path = tempdir(CLEANUP => 1) . '/authority.json';
+  my $store = Overnet::Relay::Store::File->new(path => $path);
+  my $event = _event();
+  my $assignment_id = 'a' x 64;
+  for my $args ([undef, $assignment_id], [20, []], [20, 'bad'], ['bad', $assignment_id], [{}, undef]) {
+    like dies { $store->store($event, @{$args}) }, qr/Invalid acceptance/, 'invalid local evidence refused';
+  }
+  ok !-f $path, 'invalid evidence never appended';
+  ok $store->store($event, 20, $assignment_id), 'record acceptance under assignment';
+  my $receipt = {event_id => $event->id, accepted_at => 20, assignment_id => $assignment_id};
+  $store->acceptance_for($event->id)->{assignment_id} = 'c' x 64;
+  ok !$store->store($event, 30, 'b' x 64), 'duplicate cannot replace admission evidence';
+  is $store->acceptance_for($event->id), $receipt, 'stored receipt is independent of caller changes';
+  $store = Overnet::Relay::Store::File->new(path => $path);
+  is $store->acceptance_for($event->id), $receipt, 'original receipt after replay';
+  $store->store(_event(content => 'force rewrite'), 21);
+  $store = Overnet::Relay::Store::File->new(path => $path);
+  is $store->acceptance_for($event->id), $receipt, 'original receipt after compaction';
+  $store->delete_by_id($event->id);
+  $store->store($event, 40);
+  is $store->acceptance_for($event->id), {event_id => $event->id, accepted_at => 40}, 'no stale assignment';
+  $store->clear;
+  ok !$store->acceptance_for($event->id), 'clear removes evidence';
+};
+
 subtest 'appends one record per store instead of rewriting the whole file' => sub {
   my $dir   = tempdir(CLEANUP => 1);
   my $path  = "$dir/store.json";
@@ -64,6 +90,51 @@ subtest 'round-trips stored events across reload' => sub {
 
   my $reloaded = Overnet::Relay::Store::File->new(path => $path);
   is _ids($reloaded), [sort map { $_->id } @events], 'reloaded store has the same events';
+};
+
+subtest 'replacement is one record and does not collapse other history' => sub {
+  my $path = tempdir(CLEANUP => 1) . '/replace.json';
+  my $store = Overnet::Relay::Store::File->new(path => $path, max_events => 3);
+  my @history = map { _event(kind => 39000, tags => [[d => 'group']], created_at => $_) } 1, 2;
+  $store->store($_, 20, 'a' x 64) for @history;
+  my $old = _event(kind => 0, created_at => 3);
+  my $new = _event(kind => 0, created_at => 4);
+  $store->store($old, 30);
+  ok $store->replace_event($old->id, $new, 40), 'replace in a full store without evicting unrelated history';
+  is scalar @{_lines($path)}, 4, 'three additions and one replacement';
+  my $ids = [sort map { $_->id } (@history, $new)];
+  my $reloaded = Overnet::Relay::Store::File->new(path => $path, max_events => 3, require_complete => 1);
+  for my $copy ($store, $reloaded) {
+    is _ids($copy), $ids, 'both historical versions and the new profile remain';
+    is $copy->acceptance_for($new->id), {event_id => $new->id, accepted_at => 40}, 'new admission time';
+    ok !$copy->acceptance_for($old->id), 'predecessor receipt removed';
+    is $copy->acceptance_for($_->id)->{assignment_id}, 'a' x 64, 'assignment receipt preserved' for @history;
+  }
+  is scalar @{_lines($path)}, 4, 'replay never appends another record';
+};
+
+subtest 'invalid replacements cannot drop a different event' => sub {
+  my $path = tempdir(CLEANUP => 1) . '/invalid.json';
+  my $store = Overnet::Relay::Store::File->new(path => $path);
+  my $old = _event(kind => 30001, tags => [[d => 'A']]);
+  my $new = _event(kind => 30001, tags => [[d => 'A']], content => 'new');
+  my $other = _event(kind => 30001, tags => [[d => 'B']]);
+  my $foreign = Net::Nostr::Key->new->create_event(kind => 30001, tags => [[d => 'A']], content => 'foreign');
+  my $ordinary = _event();
+  $store->store($_) for ($old, $ordinary);
+  for my $id (undef, [], '0' x 64) {
+    ok !$store->replace_event($id, $new, 10), 'unknown predecessor refused';
+  }
+  for my $event ($old, $foreign, $other, _event(kind => 0)) {
+    ok !$store->replace_event($old->id, $event, 10), 'duplicate or mismatched replacement refused';
+  }
+  ok !$store->replace_event($ordinary->id, _event(content => 'other'), 10), 'ordinary records have no replacement slot';
+  like dies { $store->replace_event($old->id, $new, 'bad') }, qr/Invalid acceptance time/, 'validate before writing';
+  is scalar @{_lines($path)}, 2, 'all refusals leave the log unchanged';
+  open my $fh, '>>:raw', $path or die "open $path: $!";
+  print {$fh} $JSON->encode(['replace', $old->id, $other->to_hash, 10]) . "\n" or die "write: $!";
+  close $fh or die "close: $!";
+  like dies { Overnet::Relay::Store::File->new(path => $path) }, qr/Invalid replacement/, 'bad log cannot delete another slot';
 };
 
 subtest 'a delete tombstone survives reload' => sub {
@@ -376,6 +447,47 @@ subtest 'periodic compaction failure poisons the store without losing its durabl
     'reopening recovers both records already appended durably';
 };
 
+subtest 'new stores and backups limit access even under a permissive umask' => sub {
+  my $dir = tempdir(CLEANUP => 1);
+  my $source = "$dir/state/source.jsonl";
+  my $backup = "$dir/archive/backup.jsonl";
+  my $mask = umask 0000;
+  my $missing = dies { Overnet::Relay::Store::File->new(path => $source, require_complete => 1) };
+  like $missing, qr/Missing relay store/, 'an absent backup is not an empty store';
+  my $event = _event();
+  my $store = Overnet::Relay::Store::File->new(path => $source);
+  $store->store($event, 1234, 'd' x 64);
+  umask $mask;
+  is ((stat $source)[2] & 0777, 0600, 'owner-only source');
+  is ((stat "$dir/state")[2] & 0777, 0700, 'private new store directory');
+  my $script = "$FindBin::Bin/../bin/overnet-relay-backup.pl";
+  my $run = sub {
+    open my $pipe, '-|', 'sh', '-c', 'umask 000; exec "$@" 2>&1', 'sh', $^X, $script,
+      '--source-store-file', $source, '--backup-file', $backup or die "backup: $!";
+    my $output = do { local $/ = undef; <$pipe> };
+    return [close($pipe) ? 1 : 0, $output];
+  };
+  is $run->(), [1, "$backup\n"], 'backup succeeds';
+  is ((stat $backup)[2] & 0777, 0600, 'new backup does not inherit loose umask');
+  is ((stat "$dir/archive")[2] & 0777, 0700, 'private new archive directory');
+  my $saved = Overnet::Relay::Store::File->new(path => $backup, require_complete => 1);
+  is $saved->acceptance_for($event->id), $store->acceptance_for($event->id), 'historical receipt preserved';
+  my $original = _lines($backup);
+  open my $broken, '>>:raw', $source or die $!;
+  print {$broken} '["+",{"torn' or die $!;
+  close $broken or die $!;
+  like dies { Overnet::Relay::Store::File->new(path => $source, require_complete => 1) }, qr/Invalid relay store/,
+    'strict replay rejects a torn tail';
+  is $run->()->[0], 0, 'backup refuses interrupted append';
+  is _lines($backup), $original, 'torn snapshot cannot replace a good backup';
+  open my $forged, '>:raw', $source or die $!;
+  print {$forged} $JSON->encode(['+', {%{$event->to_hash}, content => 'changed'}]) . "\n" or die $!;
+  close $forged or die $!;
+  is $run->()->[0], 0, 'a malformed signature or hash blocks replacement';
+  is _lines($backup), $original, 'previous backup remains usable';
+  is [glob "$dir/archive/.overnet-backup-*"], [], 'staged failures cleaned up';
+};
+
 subtest 'backup write failure preserves the previous file' => sub {
   plan skip_all => 'the injected file-size limit uses the Linux shell' if $^O ne 'linux';
   my $dir = tempdir(CLEANUP => 1);
@@ -403,7 +515,7 @@ subtest 'backup write failure preserves the previous file' => sub {
   ok close($normal), 'a normal backup succeeds';
   is _lines($backup), _lines($source), 'the replacement contains the complete source';
   my $backup_mode = (stat $backup)[2] & 0777;
-  is $backup_mode, 0640, 'the replacement keeps the backup mode';
+  is $backup_mode, 0600, 'replacement removes preexisting group access';
   is _ids(Overnet::Relay::Store::File->new(path => $backup)), [$fresh->id], 'the new event is readable';
 
   my $link = "$dir/linked.jsonl";

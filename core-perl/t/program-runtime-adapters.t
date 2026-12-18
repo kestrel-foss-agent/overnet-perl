@@ -490,6 +490,10 @@ subtest
       'server-password'   => 'server-secret',
       'nickserv-password' => 'nickserv-secret',
     },
+    secret_policies => {
+      'server-password' => {allowed_program_ids => ['adapter.program'], allowed_secret_slots => ['server_password']},
+      'nickserv-password' => {allowed_program_ids => ['adapter.program'], allowed_secret_slots => ['nickserv_password']},
+    },
     random_bytes_cb => _random_bytes_cb(64),
   );
   $runtime->register_adapter(
@@ -573,6 +577,7 @@ subtest 'adapters.open_session rejects invalid or unsupported secret handle cons
     secrets => {
       'server-password' => 'server-secret',
     },
+    secret_policies => {'server-password' => {allowed_program_ids => ['adapter.program']}},
     random_bytes_cb => _random_bytes_cb(70),
   );
   $runtime->register_adapter(
@@ -769,6 +774,7 @@ subtest 'real IRC adapter declares secure secret slots and accepts secret-backed
     secrets => {
       'irc-sasl-password' => 'sasl-secret',
     },
+    secret_policies => {'irc-sasl-password' => {allowed_program_ids => ['irc.program']}},
     random_bytes_cb => _random_bytes_cb(80),
   );
   my $irc_lib = $IRC_ADAPTER_LIB;

@@ -31,6 +31,7 @@ is $help->{exit_code}, 0, '--help exits cleanly';
 like $help->{stdout}, qr/--snapshot-pubkey\b/mx, 'help documents snapshot pubkeys';
 like $help->{stdout}, qr/--grant-kind\b/mx,      'help documents the grant kind';
 like $help->{stdout}, qr/--store-file\b/mx,      'help documents the store file';
+like $help->{stdout}, qr/--max-content-events\b[^\n]*opt-in/mx, 'help distinguishes optional content eviction';
 like $help->{stdout}, qr/--health-file\b/mx,     'help documents the health file';
 
 my $bad_pubkey = _run('--snapshot-pubkey', 'not-hex');
