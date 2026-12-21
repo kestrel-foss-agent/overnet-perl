@@ -36,6 +36,11 @@ Install the shared local pre-commit hook:
 examples with an external expectation. This is opt-in; syncing configs does
 not enroll any module.
 
+## Classes
+
+Use `Moo` for new Overnet Perl classes. A thin subclass that only overrides
+behavior can use `parent` and keep its parent's constructor.
+
 ## Custom Perl::Critic Policies
 
 - [`RequireStrictures2`](lib/Perl/Critic/Policy/Overnet/RequireStrictures2.pm) requires `use strictures 2;`.
