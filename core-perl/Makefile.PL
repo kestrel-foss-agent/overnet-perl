@@ -89,3 +89,5 @@ WriteMakefile(
     },
   },
 );
+
+# Isolated cache validation: dependency-input edit.
