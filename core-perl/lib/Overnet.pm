@@ -8,7 +8,7 @@ our $VERSION = '0.001';
 
 =head1 NAME
 
-Overnet - Overnet Perl module
+Overnet - version of the Overnet-Core Perl distribution
 
 =head1 VERSION
 
@@ -20,7 +20,11 @@ Version 0.001.
 
 =head1 DESCRIPTION
 
-This module is part of the Overnet Perl implementation.
+This module declares C<$Overnet::VERSION>, the version used to package
+Overnet-Core. Loading it does not load the other Overnet modules.
+
+To see how an application sends an event to a Nostr relay, start with
+C<publish_event> in L<Overnet::Core::Nostr>.
 
 =head1 SUBROUTINES/METHODS
 
