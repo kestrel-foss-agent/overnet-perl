@@ -1367,3 +1367,5 @@ Nicholas B. Hubbard C<< <nicholashubbard@posteo.net> >>
 This software is distributed under the GNU General Public License, version 3.
 
 =cut
+
+# Isolated cache validation: source-only edit.

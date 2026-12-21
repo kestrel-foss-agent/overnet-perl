@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   validate:
+    cache-mode: read
     if: github.repository == 'kestrel-foss-agent/overnet-perl'
     runs-on: ubuntu-latest
     timeout-minutes: 30
