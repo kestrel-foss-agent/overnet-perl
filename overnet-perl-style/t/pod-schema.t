@@ -82,6 +82,83 @@ subtest 'pod2text shows heading and code, not marker or ID' => sub {
   like $rendered, qr/print PODPilot::Notice::title/, 'only visible example code is shown';
   unlike $rendered, qr/workshop-title|overnet-example/, 'marker and ID are not rendered';
 };
+my $new_pod = <<'POD';
+=head2 new
+
+Create a notice fixture.
+
+=head3 Args
+
+None
+
+=head3 Returns
+
+A notice object.
+
+=head3 Failures
+
+No fixture-specific errors.
+
+POD
+
+check_case 'declared public constructor must have POD even when Moo generates it', sub {
+  my ($code, $config) = @_;
+  $$code =~ s/use v5[.]40;/use v5.40;\nuse Moo;/;
+  $config->{public_constructor} = JSON::PP::true;
+}, qr/missing method heading for 'new'/;
+check_case 'documented generated Moo constructor is a public entry', sub {
+  my ($code, $config) = @_;
+  $$code =~ s/use v5[.]40;/use v5.40;\nuse Moo;/;
+  $$code =~ s/=cut/$new_pod=cut/;
+  $$code =~ s/    print PODPilot/    my \$object = PODPilot::Notice->new;\n    die "not a notice" if !\$object->isa("PODPilot::Notice");\n    print PODPilot/;
+  $config->{public_constructor} = JSON::PP::true;
+}, undef;
+check_case 'documented public constructor must resolve to an implementation', sub {
+  my ($code, $config) = @_;
+  $$code =~ s/=cut/$new_pod=cut/;
+  $config->{public_constructor} = JSON::PP::true;
+}, qr/has no method 'new'/;
+check_case 'a factory-only class can leave a generated constructor undocumented', sub {
+  my ($code, $config) = @_;
+  my $factory_pod = $new_pod =~ s/=head2 new/=head2 make/r;
+  $$code =~ s/use v5[.]40;/use v5.40;\nuse Moo;\n\nsub make { return __PACKAGE__->new; }/;
+  $$code =~ s/=cut/$factory_pod=cut/;
+  $$code =~ s/    print PODPilot/    my \$object = PODPilot::Notice->make;\n    die "not a notice" if !\$object->isa("PODPilot::Notice");\n    print PODPilot/;
+  push @{ $config->{methods} }, 'make';
+}, undef;
+check_case 'public constructor declaration is not duplicated in methods', sub {
+  $_[1]{public_constructor} = JSON::PP::true;
+  push @{ $_[1]{methods} }, 'new';
+}, qr/use public_constructor instead of listing 'new'/;
+check_case 'constructor declaration is a JSON boolean, not prose', sub {
+  $_[1]{public_constructor} = 'yes';
+}, qr/public_constructor must be a JSON boolean/;
+
+check_case 'Args can combine a Perl variable and a plain named option', sub {
+  ${$_[0]} =~ s/=back/=item C<max-length> (optional)\n\nLimit the length of the label.\n\n=back/;
+}, undef;
+check_case 'old Arguments heading is rejected', sub {
+  ${$_[0]} =~ s/=head3 Args/=head3 Arguments/;
+}, qr/uses the reserved 'Args' heading/;
+check_case 'Args does not accept freeform prose', sub {
+  ${$_[0]} =~ s/=over 4.*?=back/Pass the title text./s;
+}, qr/Args needs either 'None' or one list/;
+check_case 'None cannot be combined with an argument list', sub {
+  ${$_[0]} =~ s/=over 4/None\n\n=over 4/;
+}, qr/Args needs either 'None' or one list/;
+check_case 'an argument needs a required or optional label', sub {
+  ${$_[0]} =~ s/ \(required\)//;
+}, qr/use '=item C<argument> \(required\)' or '\(optional\)'/;
+check_case 'unknown argument label is rejected', sub {
+  ${$_[0]} =~ s/\(required\)/(sometimes)/;
+}, qr/use '=item C<argument> \(required\)' or '\(optional\)'/;
+check_case 'each argument needs its own explanation', sub {
+  ${$_[0]} =~ s/Pass the text you want to use as the title\.\n\n//;
+}, qr/explain argument '\$text'/;
+check_case 'repeated argument names are rejected even with changed spelling', sub {
+  ${$_[0]} =~ s/=back/=item C<text> (optional)\n\nA duplicate description.\n\n=back/;
+}, qr/duplicate argument 'text'/;
+
 check_case 'heading absent from inventory', sub {
   ${$_[0]} =~ s/=head2 title/=head2 wrong/;
 }, qr/not in methods/;
@@ -110,7 +187,7 @@ check_case 'wrong section order', sub {
 }, qr/expected section NAME/;
 check_case 'missing failure behavior', sub {
   ${$_[0]} =~ s/=head3 Failures.*?(?==head3 Give a notice a title)//s;
-}, qr/requires Arguments, Returns, Failures/;
+}, qr/requires Args, Returns, Failures/;
 check_case 'placeholder is not a purpose', sub {
   ${$_[0]} =~ s/Use this when[^\n]+/Public API entry point./;
 }, qr/placeholder/;

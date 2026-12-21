@@ -27,9 +27,15 @@ notice or send one to a relay.
 
 Use this when you want the display label for a notice.
 
-=head3 Arguments
+=head3 Args
+
+=over 4
+
+=item C<$text> (required)
 
 Pass the text you want to use as the title.
+
+=back
 
 =head3 Returns
 

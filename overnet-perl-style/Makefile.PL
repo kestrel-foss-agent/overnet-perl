@@ -17,4 +17,7 @@ WriteMakefile(
     'Test::Pod::Coverage' => 0,
     'strictures'          => 0,
   },
+  TEST_REQUIRES    => {
+    Moo => 0,
+  },
 );

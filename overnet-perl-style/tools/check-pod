@@ -17,7 +17,7 @@ use Pod::Simple::SimpleTree;
 my $manifest = abs_path($ARGV[0]) // die "cannot find $ARGV[0]\n";
 my $config = decode_json(read_file($manifest));
 ref($config) eq 'HASH' or die "expected a JSON object in $manifest\n";
-my %fields = map { $_ => 1 } qw(profile lib module methods examples timeout);
+my %fields = map { $_ => 1 } qw(profile lib module methods public_constructor examples timeout);
 for my $key (sort keys %$config) {
   die "unknown manifest field '$key'\n" if !$fields{$key};
 }
@@ -32,12 +32,23 @@ my $relative = join('/', split /::/, $module) . '.pm';
 my $path = File::Spec->catfile($lib, $relative);
 my $methods = $config->{methods} // [];
 ref($methods) eq 'ARRAY' or die "methods must be an array\n";
+my $public_constructor;
+if (exists $config->{public_constructor}) {
+  $profile eq 'api' or die "$manifest: public_constructor is only for API pages\n";
+  JSON::PP::is_bool($config->{public_constructor}) or die "$manifest: public_constructor must be a JSON boolean\n";
+  $public_constructor = $config->{public_constructor};
+}
 my %public;
 for my $method (@$methods) {
   defined($method) && !ref($method) && $method =~ /\A[A-Za-z_]\w*\z/a or die "invalid method name\n";
   $method !~ /\A_/ or die "$manifest: private method '$method' cannot be in the public API inventory\n";
+  $method ne 'new' or die "$manifest: use public_constructor instead of listing 'new' in methods\n";
   !$public{$method}++ or die "duplicate method '$method'\n";
 }
+if ($public_constructor) {
+  $public{new} = 1;
+}
+my @public_entries = sort keys %public;
 my $expected = $config->{examples} // {};
 ref($expected) eq 'HASH' or die "examples must be an object\n";
 my $seconds = $config->{timeout} // 5;
@@ -45,12 +56,12 @@ my $seconds = $config->{timeout} // 5;
 
 my ($entries, $examples) = parse_page($path, $profile);
 if ($profile eq 'api') {
-  @$methods or die "$manifest: list the public methods for this pilot\n";
+  @public_entries or die "$manifest: declare at least one public API entry\n";
 }
 for my $method (sort keys %$entries) {
   $public{$method} or die "$path: undocumented inventory name '$method' (not in methods)\n";
 }
-for my $method (@$methods) {
+for my $method (@public_entries) {
   $entries->{$method} or die "$path: missing method heading for '$method'\n";
 }
 for my $id (sort keys %$examples) {
@@ -65,12 +76,12 @@ for my $id (sort keys %$expected) {
 
 my $work = tempdir(CLEANUP => 1, TMPDIR => 1);
 chdir $work or die "chdir $work: $!";
-if (@$methods) {
+if (@public_entries) {
   # Run this only after parsing. can() also checks explicitly inventoried
   # inherited methods and accessors generated when the module is loaded.
   my $verify = q{my ($file, $class, @names) = @ARGV; require $file;
     for my $name (@names) { $class->can($name) or die "$class has no method '$name'\n"; }};
-  run_perl("method inventory for $module", '-e', $verify, '--', $path, $module, @$methods);
+  run_perl("method inventory for $module", '-e', $verify, '--', $path, $module, @public_entries);
 }
 for my $id (sort keys %$examples) {
   my ($script, $filename) = tempfile(DIR => $work);
@@ -111,12 +122,13 @@ sub parse_page ($file, $shape) {
 sub validate_structure ($file, $shape, $nodes) {
   my (@sections, %section_seen, %entries);
   my ($section, $method, $heading) = ('') x 3;
-  my @parts = qw(Arguments Returns Failures);
-  my (%body, @fields);
+  my @parts = qw(Args Returns Failures);
+  my (%body, @fields, @arg_nodes);
   my $finish = sub {
     return if !$method;
-    join('|', @fields) eq join('|', @parts) or die "$file: $method requires Arguments, Returns, Failures in order\n";
-    for my $piece ('purpose', @parts) {
+    join('|', @fields) eq join('|', @parts) or die "$file: $method requires Args, Returns, Failures in order\n";
+    validate_args($file, $method, \@arg_nodes);
+    for my $piece ('purpose', 'Returns', 'Failures') {
       $body{$piece} or die "$file: $method has no explanation for $piece\n";
     }
     $method = '';
@@ -140,13 +152,20 @@ sub validate_structure ($file, $shape, $nodes) {
       $method = $name;
       %body = ();
       @fields = ();
+      @arg_nodes = ();
       $heading = 'purpose';
     }
     elsif ($kind eq 'head3') {
       $heading = $name;
+      if ($method && $name eq 'Arguments') {
+        die "$where: $method uses the reserved 'Args' heading, not 'Arguments'\n";
+      }
       if ($method && grep { $_ eq $name } @parts) {
         push @fields, $name;
       }
+    }
+    elsif ($method && $heading eq 'Args') {
+      push @arg_nodes, $node;
     }
     elsif ($method && $kind eq 'Para' && $name =~ /\S/) {
       $name !~ /\Apublic API entry point[.]?\z/i or die "$where: replace placeholder prose\n";
@@ -165,6 +184,48 @@ sub validate_structure ($file, $shape, $nodes) {
       if $shape eq 'landing' && $section eq 'SUBROUTINES/METHODS';
   }
   return \%entries;
+}
+
+sub validate_args ($file, $method, $nodes) {
+  my $hint = "$file: $method Args needs either 'None' or one list of named arguments\n";
+  @$nodes == 1 or die $hint;
+  my ($kind, $attrs, @items) = @{ $nodes->[0] };
+  if ($kind eq 'Para' && @items == 1 && !ref($items[0]) && $items[0] eq 'None') {
+    return;
+  }
+  $kind eq 'over-text' && @items or die $hint;
+
+  my (%seen, $label, $explained);
+  for my $item (@items) {
+    my ($type, $attrs, @text) = @$item;
+    my $where = "$file:$attrs->{start_line}: $method Args";
+    if ($type eq 'item-text') {
+      if (defined $label && !$explained) {
+        die "$where: explain argument '$label'\n";
+      }
+      @text == 2 && ref($text[0]) eq 'ARRAY'
+        && $text[0][0] eq 'C' && @{ $text[0] } == 3 && !ref($text[0][2])
+        && !ref($text[1]) && $text[1] =~ /\A \((?:required|optional)\)\z/
+        or die "$where: use '=item C<argument> (required)' or '(optional)'\n";
+      $label = $text[0][2];
+      my ($name) = $label =~ /\A[\$\@%-]?([A-Za-z_]\w*(?:-[A-Za-z0-9_]+)*)\z/a;
+      defined($name) or die "$where: invalid argument name '$label'\n";
+      !$seen{$name}++ or die "$where: duplicate argument '$label'\n";
+      $explained = 0;
+    }
+    else {
+      defined $label or die "$where: start the list with an argument\n";
+      if ($type eq 'Para') {
+        my $description = join '', map { plain_text($_) } @text;
+        if ($description =~ /\S/ && $description !~ /\Apublic API entry point[.]?\z/i) {
+          $explained = 1;
+        }
+      }
+    }
+  }
+  defined $label or die $hint;
+  $explained or die "$file: $method Args: explain argument '$label'\n";
+  return;
 }
 
 sub extract_examples ($file, $shape, $nodes, $lines) {
