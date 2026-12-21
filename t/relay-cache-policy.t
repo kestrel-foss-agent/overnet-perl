@@ -33,10 +33,14 @@ like $seed, qr/github[.]repository == 'overnet-project\/overnet-perl' && github[
 unlike $seed, qr/pull_request|workflow_dispatch|registry|quay-publish|secrets[.]/, 'seed workflow has no untrusted or publish path';
 
 my $action = slurp('.github/actions/relay-pr-build/action.yml');
-like $action, qr/if: inputs[.]mode == 'seed' && steps[.]dependencies[.]outputs[.]source == 'fresh' && steps[.]cache[.]outputs[.]cache-hit != 'true'/,
-    'only the trusted seed can save a new exact key';
+like $action, qr/if: inputs[.]mode == 'seed' && steps[.]dependencies[.]outputs[.]cacheable == 'true'/,
+    'only a trusted seed that confirmed its installed archives can save';
 unlike $action, qr/restore-keys:/, 'there is no less exact cache fallback';
 like $action, qr/\[\[ "\$EXACT_HIT" == true && -s "\$archive" \]\]/,
     'a candidate needs an exact hit before it can be loaded';
 like $action, qr/== "\$DIGEST"/, 'loaded archive must match the input fingerprint';
+like $action, qr/if cpan_current; then\s+source=cache/,
+    'an exact hit still requires the current CPAN selection';
+like $action, qr/if cpan_current; then\s+podman save/,
+    'the trusted seed only archives dependencies verified against CPAN';
 done_testing;

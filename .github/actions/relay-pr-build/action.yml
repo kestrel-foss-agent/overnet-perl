@@ -33,6 +33,7 @@ runs:
           sha256sum \
             "$cfile" .containerignore .dockerignore \
             .github/actions/relay-pr-build/action.yml \
+            .github/actions/relay-pr-build/cpan-freshness.pl \
             core-perl/Makefile.PL core-perl/lib/Overnet.pm \
             core-perl/maint/install-net-nostr.sh
           podman --version
@@ -43,7 +44,7 @@ runs:
         TOOLCHAIN
         } > "$manifest"
         digest="$(sha256sum "$manifest" | cut -d ' ' -f1)"
-        echo "key=overnet-relay-core-deps-v1-$CACHE_SCOPE-$(date -u +%G-W%V)-$digest-exact" >> "$GITHUB_OUTPUT"
+        echo "key=overnet-relay-core-deps-v2-$CACHE_SCOPE-$(date -u +%F)-$digest-exact" >> "$GITHUB_OUTPUT"
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
         echo "Relay dependency fingerprint: $digest"
 
@@ -66,11 +67,27 @@ runs:
         deps=localhost/overnet-relay-core-deps:ci
         archive="$RUNNER_TEMP/overnet-relay-core-deps/image.tar"
         label=io.overnet.relay.core-deps.input-digest
+        probe=.github/actions/relay-pr-build/cpan-freshness.pl
+        index="$RUNNER_TEMP/overnet-relay-core-deps/cpan-index.gz"
+        receipts="$RUNNER_TEMP/overnet-relay-core-deps/receipts.json"
         source=fresh
+        cpan_current() {
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 8 --max-time 20 --header 'Cache-Control: no-cache' \
+            --output "$index" https://www.cpan.org/modules/02packages.details.txt.gz \
+            || return 1
+          podman run --rm --interactive --network=none --entrypoint /usr/bin/perl \
+            "$deps" - collect < "$probe" > "$receipts" || return 1
+          gzip -dc "$index" | LC_ALL=C perl "$probe" check "$receipts"
+        }
         if [[ "$EXACT_HIT" == true && -s "$archive" ]]; then
           if podman load --input "$archive" \
             && [[ "$(podman image inspect --format '{{ index .Config.Labels "io.overnet.relay.core-deps.input-digest" }}' "$deps")" == "$DIGEST" ]]; then
-            source=cache
+            if cpan_current; then
+              source=cache
+            else
+              echo "::notice::CPAN freshness not confirmed; installing dependencies fresh."
+            fi
           else
             echo "::warning::Relay dependency cache is unusable; building dependencies fresh."
           fi
@@ -80,8 +97,13 @@ runs:
             --target relay-core-deps --file relay-perl/deploy/podman/Containerfile \
             --build-arg RELAY_TOOLCHAIN_BASE=localhost/overnet-relay-toolchain:ci \
             --label "$label=$DIGEST" --tag "$deps" .
-          if [[ "$MODE" == seed ]]; then
-            podman save --format docker-archive --output "$archive" "$deps"
+          if [[ "$MODE" == seed && "$EXACT_HIT" != true ]]; then
+            if cpan_current; then
+              podman save --format docker-archive --output "$archive" "$deps"
+              echo "cacheable=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::Downloaded CPAN index did not confirm the installed archives; not saving."
+            fi
           fi
         fi
         echo "source=$source" >> "$GITHUB_OUTPUT"
@@ -91,7 +113,7 @@ runs:
           -E 'say join q{ }, $_, $_->VERSION for qw(Net::Nostr::Core Net::Nostr::Client Net::Nostr::Relay JSON::Schema::Modern);'
 
     - name: Save the trusted dependency image
-      if: inputs.mode == 'seed' && steps.dependencies.outputs.source == 'fresh' && steps.cache.outputs.cache-hit != 'true'
+      if: inputs.mode == 'seed' && steps.dependencies.outputs.cacheable == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ runner.temp }}/overnet-relay-core-deps/image.tar
