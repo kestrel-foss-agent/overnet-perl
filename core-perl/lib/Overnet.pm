@@ -1,3 +1,4 @@
+## no critic (Documentation::RequirePodSections) -- This POD introduces the distribution rather than documenting an API.
 package Overnet;
 
 use strictures 2;
@@ -8,43 +9,34 @@ our $VERSION = '0.001';
 
 =head1 NAME
 
-Overnet - Overnet Perl module
-
-=head1 VERSION
-
-Version 0.001.
-
-=head1 SYNOPSIS
-
-  use Overnet;
+Overnet - Perl reference implementation of the Overnet core and program runtime
 
 =head1 DESCRIPTION
 
-This module is part of the Overnet Perl implementation.
+Overnet-Core is the Perl reference implementation of the Overnet core and
+program runtime. This page is a starting point for reading the implementation.
+Loading C<Overnet> does not load the modules below; load the ones you need
+directly.
 
-=head1 SUBROUTINES/METHODS
+=head1 WHERE TO START
 
-No public subroutines or methods are documented for external use.
+=over 4
 
-=head1 DIAGNOSTICS
+=item L<Overnet::Core::Nostr>
 
-This module reports errors through normal Perl exceptions or structured return values.
+Start with C<publish_event> and C<query_events> to follow how Overnet sends
+events to Nostr relays and retrieves them.
 
-=head1 CONFIGURATION AND ENVIRONMENT
+=item L<Overnet::Program::Runtime>
 
-No module-specific environment configuration is required.
+Start here to see how Overnet programs use runtime services such as
+adapter sessions, storage, subscriptions, and timers.
 
-=head1 DEPENDENCIES
+=back
 
-See the distribution metadata for runtime dependencies.
+=head1 VERSION
 
-=head1 INCOMPATIBILITIES
-
-No known incompatibilities are documented.
-
-=head1 BUGS AND LIMITATIONS
-
-No known bugs are documented.
+C<$Overnet::VERSION> supplies the distribution version at packaging time.
 
 =head1 AUTHOR
 
