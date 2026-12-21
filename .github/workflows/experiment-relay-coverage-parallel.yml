@@ -1,0 +1,72 @@
+name: Relay coverage benchmark
+on:
+  push:
+    branches: [experiment/relay-coverage-parallel-20261221]
+    paths: ['.github/workflows/experiment-relay-coverage-parallel.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: github.repository == 'kestrel-foss-agent/overnet-perl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/overnet-perl
+          ref: b688066333bcba607acf415776823d61b74812c6
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/irc-server
+          ref: d16db4818d237b389a3190e2aff65073fce6f48e
+          path: irc-server
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/spec
+          ref: 86d4f9cd250009ed338b1ef281ad82fff2eb48e1
+          path: spec
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2
+        with:
+          perl-version: '5.40'
+      - name: Configure shared dependency environment
+        run: |
+          echo "PERL5LIB=$HOME/perl5/lib/perl5:$GITHUB_WORKSPACE/core-perl/lib:$GITHUB_WORKSPACE/irc-server/lib" >> "$GITHUB_ENV"
+          echo "PERL_LOCAL_LIB_ROOT=$HOME/perl5" >> "$GITHUB_ENV"
+          echo "PERL_MB_OPT=--install_base $HOME/perl5" >> "$GITHUB_ENV"
+          echo "PERL_MM_OPT=INSTALL_BASE=$HOME/perl5" >> "$GITHUB_ENV"
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+      - name: Install the CI dependencies once for both arms
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+          cpanm --local-lib ~/perl5 --notest Devel::Cover
+          perl -MDevel::Cover -e 'print "Devel::Cover $Devel::Cover::VERSION\n"'
+      - name: Compare sequential and two-worker relay coverage
+        working-directory: relay-perl
+        env:
+          OVERNET_COVERAGE: '1'
+          HARNESS_TIMER: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for workers in 1 2; do
+            log="$RUNNER_TEMP/relay-cover-j$workers.log"
+            start=$(date +%s)
+            HARNESS_OPTIONS="j$workers" prove -l -v xt/author/devel-cover.t | tee "$log"
+            echo "BENCH workers=$workers seconds=$(($(date +%s)-start))"
+            grep -E '^ok [0-9]+ - lib/.*: (statement|branch|subroutine) coverage ' "$log" | sort > "$log.rows"
+            grep -oE 'Files=[0-9]+, Tests=[0-9]+' "$log" > "$log.counts"
+            test -s "$log.rows"
+            test "$(wc -l < "$log.counts")" -eq 2
+            test -z "$(git status --porcelain --untracked-files=no -- .)"
+          done
+          diff -u "$RUNNER_TEMP/relay-cover-j1.log.counts" "$RUNNER_TEMP/relay-cover-j2.log.counts"
+          diff -u "$RUNNER_TEMP/relay-cover-j1.log.rows" "$RUNNER_TEMP/relay-cover-j2.log.rows"
+          echo 'Both test counts and every reported coverage value/floor matched.'
