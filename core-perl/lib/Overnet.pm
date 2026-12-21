@@ -1,3 +1,4 @@
+## no critic (Documentation::RequirePodSections) -- This POD introduces the distribution rather than documenting an API.
 package Overnet;
 
 use strictures 2;
