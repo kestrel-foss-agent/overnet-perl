@@ -39,7 +39,9 @@ Returns the text with C<Notice: > in front. It does not change the original.
 
 An empty title raises an error instead of producing a blank label.
 
-=head3 Example: workshop-title
+=head3 Give a notice a title
+
+=for overnet-example workshop-title
 
     use PODPilot::Notice ();
     print PODPilot::Notice::title('Workshop'), "\n";

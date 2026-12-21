@@ -37,10 +37,21 @@ checked page covers its inventory, not all the public API of the distribution.
 
 ## When a code example is worth running
 
-An illustration is just text unless you mark it. Put `=head3 Example: some-id`
-under a method, followed by **one visible indented Perl block**. The ID starts
-with a lowercase letter and uses lowercase letters, digits or hyphens. Put
-the known input in the example itself (such as the literal `'Workshop'`).
+An illustration is just text unless you mark it. Use a heading that tells the
+reader what they'll do. Under the method, put `=for overnet-example some-id`
+on its own line, then a blank line and **one visible indented Perl block**:
+
+    =head3 Give a notice a title
+
+    =for overnet-example some-id
+
+        use PODPilot::Notice ();
+        print PODPilot::Notice::title('Workshop'), "\n";
+
+The marker is data for the checker and is not shown in rendered POD. The ID
+starts with a lowercase letter and uses lowercase letters, digits or hyphens.
+Use it once per page; you can change the visible heading without changing the
+ID. Put the known input (here, `'Workshop'`) in the example itself.
 Write it as a short complete program: include any imports a reader needs.
 Other examples, including the synopsis, are not executed.
 
