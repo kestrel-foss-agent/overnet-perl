@@ -1,0 +1,9 @@
+{
+  "profile": "api",
+  "lib": "lib",
+  "module": "PODPilot::Notice",
+  "methods": ["title"],
+  "examples": {
+    "workshop-title": { "stdout": "Notice: Workshop\n" }
+  }
+}
