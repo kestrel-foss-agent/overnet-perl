@@ -1,0 +1,162 @@
+name: Isolated relay dependency-layer comparison
+on:
+  push:
+    branches: ['bench/relay-layer-ab-20261221']
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'kestrel-foss-agent/overnet-perl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the exact Overnet source revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/overnet-perl
+          ref: b688066333bcba607acf415776823d61b74812c6
+          persist-credentials: false
+      - name: Prepare and verify one runner
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "b688066333bcba607acf415776823d61b74812c6"
+          if ! test -x /usr/libexec/podman/quadlet && ! test -x /usr/lib/systemd/system-generators/podman-system-generator && ! test -x /usr/lib/systemd/user-generators/podman-user-generator; then
+            sudo apt-get update
+            sudo apt-get install --yes --reinstall podman
+          fi
+          relay-perl/deploy/podman/quadlet-check.sh
+          podman version
+          base="$(awk '$1=="FROM" { print $2; exit }' relay-perl/deploy/podman/Containerfile)"
+          podman pull "$base"
+      - name: Run the four builds and the production smoke checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cfile=relay-perl/deploy/podman/Containerfile
+          module=relay-perl/lib/Overnet/Relay.pm
+          git apply --check - <<'PATCH'
+          --- a/relay-perl/deploy/podman/Containerfile
+          +++ b/relay-perl/deploy/podman/Containerfile
+          @@ -41,12 +41,20 @@
+             && dnf5 clean all
+           
+           WORKDIR /build
+          +
+          +# Cache Core's third-party dependencies before copying the project sources.
+          +# Makefile.PL remains the source of dependency and version metadata.
+          +COPY core-perl/Makefile.PL /build/dependency-metadata/core-perl/Makefile.PL
+          +COPY core-perl/lib/Overnet.pm /build/dependency-metadata/core-perl/lib/Overnet.pm
+          +COPY core-perl/maint/install-net-nostr.sh /build/dependency-metadata/core-perl/maint/install-net-nostr.sh
+          +RUN sh /build/dependency-metadata/core-perl/maint/install-net-nostr.sh \
+          +  && cpanm --installdeps /build/dependency-metadata/core-perl \
+          +  && rm -rf /build/dependency-metadata
+          +
+           COPY core-perl core-perl
+           COPY relay-perl relay-perl
+           
+          -RUN sh /build/core-perl/maint/install-net-nostr.sh \
+          -  && cpanm --installdeps /build/core-perl \
+          -  && cd /build/core-perl \
+          +RUN cd /build/core-perl \
+             && perl Makefile.PL \
+             && make test \
+             && make pure_install \
+          PATCH
+          cat > "$RUNNER_TEMP/compare-relay-image.py" <<'PY'
+          import hashlib
+          import json
+          import sys
+          import tarfile
+
+          payload = {}
+          packages = None
+          with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as img:
+              for ent in img:
+                  if not ent.isfile():
+                      continue
+                  name = ent.name.removeprefix("./")
+                  if name == "usr/share/overnet/sbom/perl-distributions.spdx.json":
+                      sbom = json.load(img.extractfile(ent))
+                      packages = sorted(
+                          (ref["referenceLocator"], p["downloadLocation"])
+                          for p in sbom["packages"] for ref in p["externalRefs"]
+                          if ref["referenceType"] == "purl"
+                      )
+                  if (
+                      name.startswith("opt/overnet/bin/")
+                      or ("/Overnet/" in name and name.endswith(".pm"))
+                      or name.endswith("/Overnet.pm")
+                  ):
+                      payload[name] = (ent.mode, hashlib.sha256(img.extractfile(ent).read()).hexdigest())
+          assert packages and len(payload) > 10
+          json.dump({"purls": packages, "payload": payload}, sys.stdout, sort_keys=True, indent=2)
+          PY
+          echo '| condition | build seconds | both smokes seconds |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | ---: | ---: |' >> "$GITHUB_STEP_SUMMARY"
+          for recipe in baseline split; do
+            if [[ "$recipe" == split ]]; then
+              git apply - <<'PATCH'
+          --- a/relay-perl/deploy/podman/Containerfile
+          +++ b/relay-perl/deploy/podman/Containerfile
+          @@ -41,12 +41,20 @@
+             && dnf5 clean all
+           
+           WORKDIR /build
+          +
+          +# Cache Core's third-party dependencies before copying the project sources.
+          +# Makefile.PL remains the source of dependency and version metadata.
+          +COPY core-perl/Makefile.PL /build/dependency-metadata/core-perl/Makefile.PL
+          +COPY core-perl/lib/Overnet.pm /build/dependency-metadata/core-perl/lib/Overnet.pm
+          +COPY core-perl/maint/install-net-nostr.sh /build/dependency-metadata/core-perl/maint/install-net-nostr.sh
+          +RUN sh /build/dependency-metadata/core-perl/maint/install-net-nostr.sh \
+          +  && cpanm --installdeps /build/dependency-metadata/core-perl \
+          +  && rm -rf /build/dependency-metadata
+          +
+           COPY core-perl core-perl
+           COPY relay-perl relay-perl
+           
+          -RUN sh /build/core-perl/maint/install-net-nostr.sh \
+          -  && cpanm --installdeps /build/core-perl \
+          -  && cd /build/core-perl \
+          +RUN cd /build/core-perl \
+             && perl Makefile.PL \
+             && make test \
+             && make pure_install \
+          PATCH
+            fi
+            for variant in cold changed-warm; do
+              flags=(--layers)
+              tag="localhost/overnet-relay:bench-$recipe-$variant"
+              if [[ "$variant" == cold ]]; then
+                flags+=(--no-cache)
+              else
+                printf '\n# Isolated CI timing experiment: copied Perl source changed.\n' >> "$module"
+                test "$(git diff --numstat -- "$module" | wc -l)" = 1
+              fi
+              echo "::group::Build $recipe/$variant"
+              start=$SECONDS
+              podman build "${flags[@]}" --file "$cfile" --tag "$tag" "$GITHUB_WORKSPACE" |& tee "$RUNNER_TEMP/$recipe-$variant-build.log"
+              elapsed=$((SECONDS-start))
+              grep -q 'All tests successful\.' "$RUNNER_TEMP/$recipe-$variant-build.log"
+              test "$(grep -c 'All tests successful\.' "$RUNNER_TEMP/$recipe-$variant-build.log")" -ge 2
+              grep -q 'cpan-audit' "$RUNNER_TEMP/$recipe-$variant-build.log"
+              grep -q 'Collecting all installed modules' "$RUNNER_TEMP/$recipe-$variant-build.log"
+              echo "::endgroup::"
+              echo "::group::Smoke $recipe/$variant"
+              start=$SECONDS
+              relay-perl/deploy/podman/smoke-test.sh "$tag"
+              relay-perl/deploy/podman/smoke-test.sh "$tag" relay-perl/deploy/podman/overnet-authority-relay.container
+              smoke=$((SECONDS-start))
+              echo "::endgroup::"
+              echo "AB recipe=$recipe variant=$variant build_seconds=$elapsed smoke_seconds=$smoke"
+              echo "| $recipe/$variant | $elapsed | $smoke |" >> "$GITHUB_STEP_SUMMARY"
+              cid="$(podman create "$tag")"
+              podman export "$cid" | python3 "$RUNNER_TEMP/compare-relay-image.py" > "$RUNNER_TEMP/$recipe-$variant.json"
+              podman rm "$cid"
+            done
+            git restore -- "$module"
+          done
+          for variant in cold changed-warm; do
+            diff -u "$RUNNER_TEMP/baseline-$variant.json" "$RUNNER_TEMP/split-$variant.json"
+            echo "AB package_and_payload_match=$variant"
+          done
