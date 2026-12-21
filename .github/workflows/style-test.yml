@@ -95,3 +95,20 @@ jobs:
         env:
           OVERNET_COVERAGE: '1'
         run: prove -l -v xt/author/devel-cover.t
+
+  pod-schema-pilot:
+    name: Opt-in POD example (synthetic fixture)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: '5.40'
+      - uses: ./overnet-perl-style/configs/github-actions/check-pod
+        with:
+          manifest: overnet-perl-style/docs/examples/pod/notice.json

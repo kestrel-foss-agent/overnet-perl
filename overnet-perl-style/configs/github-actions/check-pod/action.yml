@@ -1,0 +1,14 @@
+name: Check an opted-in Perl POD page
+description: Check the page shape, resolve documented methods, and run named examples
+inputs:
+  manifest:
+    description: Path to the reviewed JSON manifest, relative to the caller checkout
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check the selected page
+      shell: bash
+      env:
+        POD_MANIFEST: ${{ inputs.manifest }}
+      run: perl "$GITHUB_ACTION_PATH/../../../tools/check-pod" "$GITHUB_WORKSPACE/$POD_MANIFEST"

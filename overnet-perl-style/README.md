@@ -30,6 +30,12 @@ Install the shared local pre-commit hook:
 ./tools/install-git-hooks /path/to/perl-repo /path/to/another-perl-repo
 ```
 
+## Optional POD example checks
+
+[Write a developer-facing POD page](docs/pod-schema.md) and check its marked
+examples with an external expectation. This is opt-in; syncing configs does
+not enroll any module.
+
 ## Custom Perl::Critic Policies
 
 - [`RequireStrictures2`](lib/Perl/Critic/Policy/Overnet/RequireStrictures2.pm) requires `use strictures 2;`.
