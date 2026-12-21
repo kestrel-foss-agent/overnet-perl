@@ -4,6 +4,8 @@ The checker runs the exact Perl code readers see in each marked example and
 compares its output with the expected result stored outside the POD. That catches
 examples that stop working as the code changes. Write the page for people: a
 passing check can't tell you whether the explanation is clear or the rest is true.
+Runnable examples don't replace the test suite: keep regressions and edge cases
+in ordinary `.t` files.
 
 **API page:** start with `=head1 NAME`, `SYNOPSIS`, `DESCRIPTION`, and
 `SUBROUTINES/METHODS`, in that order. Use `=head2 method_name` for each
