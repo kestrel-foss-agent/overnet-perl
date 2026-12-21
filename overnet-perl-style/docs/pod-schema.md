@@ -1,4 +1,7 @@
-# Write and check a POD page
+# Write POD examples that run in CI
+
+The checker runs the exact Perl code readers see in each marked example and
+compares its output with the expected result stored outside the POD.
 
 **API page:** start with `=head1 NAME`, `SYNOPSIS`, `DESCRIPTION`, and
 `SUBROUTINES/METHODS`, in that order. Use `=head2 method_name` for each
