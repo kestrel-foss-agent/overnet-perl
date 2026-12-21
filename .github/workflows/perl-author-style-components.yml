@@ -1,0 +1,33 @@
+name: Perl author style for Overnet components
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/perl-author-style*.yml'
+      - 'adapter-irc-perl/**'
+      - 'core-perl/**'
+      - 'overnet-perl-style/**'
+      - 'relay-perl/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/perl-author-style*.yml'
+      - 'adapter-irc-perl/**'
+      - 'core-perl/**'
+      - 'overnet-perl-style/**'
+      - 'relay-perl/**'
+
+permissions:
+  contents: read
+
+jobs:
+  author-style:
+    name: ${{ matrix.component }}
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [adapter-irc-perl, core-perl, overnet-perl-style, relay-perl]
+    uses: ./.github/workflows/perl-author-style.yml
+    with:
+      component: ${{ matrix.component }}

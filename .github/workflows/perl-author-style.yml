@@ -1,0 +1,53 @@
+name: Shared Perl author style
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: Top-level Perl distribution directory, or . for the caller checkout root
+        type: string
+        default: .
+      caller-module-exclusions:
+        description: Keep the caller’s existing ProhibitEvilModules list; all other settings are shared
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  author-style:
+    name: Perl ${{ matrix.perl }} Critic and POD syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        perl: ['5.40', 'latest']
+    steps:
+      - name: Check out the caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caller
+          persist-credentials: false
+      - name: Check out Perl Style at the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: style
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: ${{ matrix.perl }}
+      - name: Install Perl Style and its custom policies
+        run: cpanm --notest --local-lib-contained "$RUNNER_TEMP/style-perl" "$GITHUB_WORKSPACE/style/overnet-perl-style"
+      - name: Run Perl Critic and POD syntax
+        env:
+          CALLER_MODULE_EXCLUSIONS: ${{ inputs.caller-module-exclusions }}
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          echo "Caller: $(git -C caller rev-parse HEAD)"
+          echo "Perl Style: $(git -C style rev-parse HEAD)"
+          export PERL5LIB="$RUNNER_TEMP/style-perl/lib/perl5"
+          bash style/overnet-perl-style/tools/check-author-style caller "$COMPONENT" "$CALLER_MODULE_EXCLUSIONS"

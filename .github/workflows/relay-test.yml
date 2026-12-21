@@ -72,6 +72,11 @@ jobs:
           prove -r -l -v t/
           prove -r -l -v xt/author/
 
+      - name: Run shared POD coverage (parity)
+        uses: ./overnet-perl-style/configs/github-actions/pod-coverage
+        with:
+          working-directory: relay-perl
+
   devel-cover:
     runs-on: ubuntu-latest
     name: Devel::Cover gate
