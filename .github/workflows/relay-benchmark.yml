@@ -1,0 +1,57 @@
+name: Isolated relay image timing
+on:
+  push:
+    branches: ['bench/relay-layer-timing-20261221']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.repository == 'kestrel-foss-agent/overnet-perl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Check out the exact Overnet source revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/overnet-perl
+          ref: b688066333bcba607acf415776823d61b74812c6
+          persist-credentials: false
+      - name: Record builder and verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "b688066333bcba607acf415776823d61b74812c6"
+          podman version
+          if ! test -x /usr/libexec/podman/quadlet && ! test -x /usr/lib/systemd/system-generators/podman-system-generator && ! test -x /usr/lib/systemd/user-generators/podman-user-generator; then
+            sudo apt-get update
+            sudo apt-get install --yes --reinstall podman
+          fi
+          relay-perl/deploy/podman/quadlet-check.sh
+      - name: Compare cold, same-tree warm, and source-only rebuilds
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '| input | build seconds | both smokes seconds | image ID |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | ---: | ---: | --- |' >> "$GITHUB_STEP_SUMMARY"
+          for condition in cold same-tree source-only; do
+            flags=(--layers)
+            if [[ "$condition" == cold ]]; then flags+=(--no-cache); fi
+            if [[ "$condition" == source-only ]]; then
+              # A local comment changes the copied module, not the dependency declarations or behavior.
+              printf '\n# Isolated CI timing experiment: copied Perl source changed.\n' >> relay-perl/lib/Overnet/Relay.pm
+              test "$(git diff --name-only)" = "relay-perl/lib/Overnet/Relay.pm"
+            fi
+            echo "::group::Build $condition"
+            start=$SECONDS
+            podman build "${flags[@]}" --file relay-perl/deploy/podman/Containerfile --tag overnet-relay:ci "$GITHUB_WORKSPACE"
+            build=$((SECONDS-start))
+            id=$(podman image inspect --format '{{.Id}}' overnet-relay:ci)
+            echo "::endgroup::"
+            echo "::group::Smoke $condition"
+            start=$SECONDS
+            relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
+            relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci relay-perl/deploy/podman/overnet-authority-relay.container
+            smoke=$((SECONDS-start))
+            echo "::endgroup::"
+            echo "BENCH condition=$condition build_seconds=$build smoke_seconds=$smoke image=$id"
+            echo "| $condition | $build | $smoke | $id |" >> "$GITHUB_STEP_SUMMARY"
+          done
