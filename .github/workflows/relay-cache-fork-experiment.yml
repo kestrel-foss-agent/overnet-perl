@@ -1,0 +1,72 @@
+name: Isolated shared relay-cache validation
+on:
+  push:
+    branches: ['bench/relay-shared-cache-20261221']
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'kestrel-foss-agent/overnet-perl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Choose the bounded experiment case
+        id: case
+        shell: bash
+        run: |
+          mode=read
+          case "$(git log -1 --format=%s)" in
+            'Experiment: seed relay dependency image') mode=seed; expected=fresh ;;
+            'Experiment: edit relay source only') expected=cache ;;
+            'Experiment: edit a dependency input') expected=fresh ;;
+            *) exit 1 ;;
+          esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "expected=$expected" >> "$GITHUB_OUTPUT"
+      - name: Build from the exact saved dependency image or on a true miss
+        id: deps
+        uses: ./.github/actions/relay-pr-build
+        with:
+          mode: ${{ steps.case.outputs.mode }}
+          cache-scope: isolated-exp-20261221
+      - name: Check the cache decision
+        shell: bash
+        env:
+          OBSERVED: ${{ steps.deps.outputs.dependency-source }}
+          EXPECTED: ${{ steps.case.outputs.expected }}
+        run: |
+          echo "CACHE-EXPERIMENT expected=$EXPECTED observed=$OBSERVED"
+          test "$OBSERVED" = "$EXPECTED"
+      - name: Smoke both relay modes
+        if: steps.case.outputs.mode == 'read'
+        shell: bash
+        run: |
+          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
+          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci relay-perl/deploy/podman/overnet-authority-relay.container
+
+  fresh-control:
+    if: >-
+      github.repository == 'kestrel-foss-agent/overnet-perl' &&
+      github.event.head_commit.message == 'Experiment: edit a dependency input'
+    runs-on: ubuntu-latest
+    cache-mode: none
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run the publish build command without publication
+        shell: bash
+        run: |
+          podman build --no-cache \
+            --build-arg BUILD_DATE=experiment \
+            --build-arg VERSION="sha-${GITHUB_SHA}" \
+            --build-arg VCS_REF="$GITHUB_SHA" \
+            --file relay-perl/deploy/podman/Containerfile \
+            --tag overnet-relay:ci \
+            "$GITHUB_WORKSPACE"
+          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
+          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci relay-perl/deploy/podman/overnet-authority-relay.container

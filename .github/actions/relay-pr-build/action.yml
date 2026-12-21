@@ -1,0 +1,108 @@
+name: Relay dependency cache
+description: Seed a trusted dependency image or read it when building a pull request
+inputs:
+  mode:
+    description: seed on trusted CI, or read and build the final image
+    required: true
+  cache-scope:
+    description: Cache namespace (only override for isolated validation)
+    default: shared
+outputs:
+  dependency-source:
+    description: The core dependency image was restored from cache or built fresh
+    value: ${{ steps.dependencies.outputs.source }}
+runs:
+  using: composite
+  steps:
+    - name: Fingerprint dependency inputs and the actual toolchain
+      id: prepare
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        CACHE_SCOPE: ${{ inputs.cache-scope }}
+      run: |
+        set -euo pipefail
+        [[ "$MODE" == seed || "$MODE" == read ]]
+        [[ "$CACHE_SCOPE" =~ ^[a-z0-9-]+$ ]]
+        cfile=relay-perl/deploy/podman/Containerfile
+        toolchain=localhost/overnet-relay-toolchain:ci
+        podman build --layers --target relay-toolchain --file "$cfile" --tag "$toolchain" .
+        mkdir -p "$RUNNER_TEMP/overnet-relay-core-deps"
+        manifest="$(mktemp)"
+        {
+          sha256sum \
+            "$cfile" .containerignore .dockerignore \
+            .github/actions/relay-pr-build/action.yml \
+            core-perl/Makefile.PL core-perl/lib/Overnet.pm \
+            core-perl/maint/install-net-nostr.sh
+          podman --version
+          podman image inspect --format '{{.Os}}/{{.Architecture}}' "$toolchain"
+          podman run --rm --network=none --entrypoint /bin/bash "$toolchain" -euo pipefail -c '
+            rpm -qa --qf "%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\\n" | LC_ALL=C sort
+            perl -V
+          '
+        } > "$manifest"
+        digest="$(sha256sum "$manifest" | cut -d ' ' -f1)"
+        echo "key=overnet-relay-core-deps-v1-$CACHE_SCOPE-$(date -u +%G-W%V)-$digest-exact" >> "$GITHUB_OUTPUT"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        echo "Relay dependency fingerprint: $digest"
+
+    - name: Restore exact dependency image
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/overnet-relay-core-deps/image.tar
+        key: ${{ steps.prepare.outputs.key }}
+
+    - name: Load or build dependencies
+      id: dependencies
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        DIGEST: ${{ steps.prepare.outputs.digest }}
+        EXACT_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        deps=localhost/overnet-relay-core-deps:ci
+        archive="$RUNNER_TEMP/overnet-relay-core-deps/image.tar"
+        label=io.overnet.relay.core-deps.input-digest
+        source=fresh
+        if [[ "$EXACT_HIT" == true && -s "$archive" ]]; then
+          if podman load --input "$archive" \
+            && [[ "$(podman image inspect --format '{{ index .Config.Labels "io.overnet.relay.core-deps.input-digest" }}' "$deps")" == "$DIGEST" ]]; then
+            source=cache
+          else
+            echo "::warning::Relay dependency cache is unusable; building dependencies fresh."
+          fi
+        fi
+        if [[ "$source" == fresh ]]; then
+          podman build --no-cache --pull=never --skip-unused-stages=true \
+            --target relay-core-deps --file relay-perl/deploy/podman/Containerfile \
+            --build-arg RELAY_TOOLCHAIN_BASE=localhost/overnet-relay-toolchain:ci \
+            --label "$label=$DIGEST" --tag "$deps" .
+          if [[ "$MODE" == seed ]]; then
+            podman save --format docker-archive --output "$archive" "$deps"
+          fi
+        fi
+        echo "source=$source" >> "$GITHUB_OUTPUT"
+        echo "Relay core dependency image: $source"
+        podman run --rm --network=none --entrypoint /usr/bin/perl "$deps" \
+          -MNet::Nostr::Core -MNet::Nostr::Client -MNet::Nostr::Relay -MJSON::Schema::Modern \
+          -e 'printf "%s %s\\n", $_, $_->VERSION for qw(Net::Nostr::Core Net::Nostr::Client Net::Nostr::Relay JSON::Schema::Modern);'
+
+    - name: Save the trusted dependency image
+      if: inputs.mode == 'seed' && steps.dependencies.outputs.source == 'fresh' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/overnet-relay-core-deps/image.tar
+        key: ${{ steps.prepare.outputs.key }}
+
+    - name: Build and check the current source
+      if: inputs.mode == 'read'
+      shell: bash
+      run: |
+        podman build --no-cache --pull=never --skip-unused-stages=true \
+          --file relay-perl/deploy/podman/Containerfile \
+          --build-arg RELAY_DEPS_BASE=localhost/overnet-relay-core-deps:ci \
+          --tag overnet-relay:ci \
+          "$GITHUB_WORKSPACE"
