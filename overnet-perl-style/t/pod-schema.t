@@ -29,7 +29,7 @@ sub write_file {
 # Exercise the same CLI used by consumers. Each case has its own copied module
 # and external expectation; never edit production docs or require a real relay.
 sub check_case {
-  my ($name, $mutate, $failure) = @_;
+  my ($name, $mutate, $failure, $inspect_failure) = @_;
   subtest $name => sub {
     my $dir = tempdir(CLEANUP => 1);
     make_path("$dir/lib/PODPilot");
@@ -47,6 +47,9 @@ sub check_case {
     if ($failure) {
       isnt $status, 0, 'the CLI fails';
       like $error, $failure, 'diagnoses the cause';
+      if ($inspect_failure) {
+        $inspect_failure->($error, $output);
+      }
     }
     else {
       is $status, 0, "the CLI passes: $error";
@@ -86,6 +89,17 @@ check_case 'heading and inventory agree about a nonexistent method', sub {
   ${$_[0]} =~ s/=head2 title/=head2 wrong/;
   $_[1]{methods} = ['wrong'];
 }, qr/has no method 'wrong'/;
+check_case 'a real underscore-prefixed helper cannot be listed as public', sub {
+  my ($code, $config) = @_;
+  $$code =~ s/^1;/sub _internal { return 1; }\n\n1;/m;
+  $$code =~ s/=head2 title/=head2 _internal/;
+  $config->{methods} = ['_internal'];
+}, qr/private method '_internal' cannot be in the public API inventory/;
+check_case 'an underscore-prefixed API heading is rejected on its own', sub {
+  my ($code) = @_;
+  $$code =~ s/^1;/sub _internal { return 1; }\n\n1;/m;
+  $$code =~ s/=head2 title/=head2 _internal/;
+}, qr/private method '_internal' cannot be documented as public/;
 check_case 'missing required page section fails before loading module', sub {
   my ($code, undef, $dir) = @_;
   $$code =~ s/=head1 SYNOPSIS/=head1 USAGE/;
@@ -125,9 +139,24 @@ check_case 'a begin/end pair is not a supported marker', sub {
 check_case 'ordinary prose in marked code', sub {
   ${$_[0]} =~ s/    use PODPilot::Notice \(\);/Not Perl\n/;
 }, qr/must immediately precede a visible code block/;
-check_case 'wrong output', sub {
-  $_[1]{examples}{'workshop-title'}{stdout} = "Wrong result\n";
-}, qr/stdout mismatch/;
+check_case 'wrong output reports the location and both results', sub {
+  $_[1]{examples}{'workshop-title'}{stdout} = "Notice: Meeting\n";
+}, qr/stdout mismatch at byte 9\n  expected: "Notice: Meeting\\n"\n  actual:   "Notice: Workshop\\n"/;
+check_case 'stdout excerpts escape controls and are bounded', sub {
+  my ($code, $config) = @_;
+  my $example = '    print "A" x 200, pack("C*", 27, 0, 9, 34, 92), "A" x 200;' . "\n\n";
+  $$code =~ s/    use PODPilot::Notice \(\);.*?(?==cut)/$example/s;
+  $config->{examples}{'workshop-title'}{stdout} = ('A' x 200) . ("\n" x 200);
+}, qr/stdout mismatch at byte 201/, sub {
+  my ($error) = @_;
+  like $error, qr/expected: \.\.\."A{12}\\n/, 'shows the expected bytes near the difference';
+  like $error, qr/actual:   \.\.\."A{12}\\x1b\\x00\\t/, 'shows the actual bytes near the difference';
+  unlike $error, qr/[\e\0\t]/, 'contains no raw control characters from the example';
+  cmp_ok length($error), '<', 500, 'does not dump the full output';
+};
+check_case 'stdout can differ only by a missing suffix', sub {
+  $_[1]{examples}{'workshop-title'}{stdout} = "Notice: Workshop\n!";
+}, qr/stdout mismatch at byte 18\n  expected: \.\.\."e: Workshop\\n!"\n  actual:   \.\.\."e: Workshop\\n"/;
 check_case 'missing expectation', sub {
   $_[1]{examples} = {};
 }, qr/missing external expectation/;

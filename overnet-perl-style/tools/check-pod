@@ -35,6 +35,7 @@ ref($methods) eq 'ARRAY' or die "methods must be an array\n";
 my %public;
 for my $method (@$methods) {
   defined($method) && !ref($method) && $method =~ /\A[A-Za-z_]\w*\z/a or die "invalid method name\n";
+  $method !~ /\A_/ or die "$manifest: private method '$method' cannot be in the public API inventory\n";
   !$public{$method}++ or die "duplicate method '$method'\n";
 }
 my $expected = $config->{examples} // {};
@@ -42,17 +43,7 @@ ref($expected) eq 'HASH' or die "examples must be an object\n";
 my $seconds = $config->{timeout} // 5;
 !ref($seconds) && $seconds =~ /\A[1-9][0-9]?\z/ && $seconds <= 60 or die "timeout must be 1..60 seconds\n";
 
-my ($sections, $entries, $examples) = parse_page($path, $profile);
-my @required = $profile eq 'api'
-  ? ('NAME', 'SYNOPSIS', 'DESCRIPTION', 'SUBROUTINES/METHODS')
-  : ('NAME', 'DESCRIPTION');
-for my $section (@required) {
-  (@$sections && shift(@$sections) eq $section) or die "$path: expected section $section in order\n";
-}
-for my $section (@$sections) {
-  die "$path: landing pages must not declare SUBROUTINES/METHODS\n"
-    if $profile eq 'landing' && $section eq 'SUBROUTINES/METHODS';
-}
+my ($entries, $examples) = parse_page($path, $profile);
 if ($profile eq 'api') {
   @$methods or die "$manifest: list the public methods for this pilot\n";
 }
@@ -86,7 +77,11 @@ for my $id (sort keys %$examples) {
   print {$script} encode('UTF-8', $examples->{$id}{code}) or die "write example: $!";
   close $script or die "close example: $!";
   my $out = run_perl("example '$id' ($path:$examples->{$id}{line})", $filename);
-  $out eq encode('UTF-8', $expected->{$id}{stdout}) or die "$path:$examples->{$id}{line}: example '$id' stdout mismatch\n";
+  my $want = encode('UTF-8', $expected->{$id}{stdout});
+  if ($out ne $want) {
+    my $diff = output_difference($want, $out);
+    die "$path:$examples->{$id}{line}: example '$id' stdout mismatch $diff\n";
+  }
   say "ok: $module example $id";
 }
 say "ok: $module ($profile page)";
@@ -108,9 +103,14 @@ sub parse_page ($file, $shape) {
   my @lines = split /\n/, $source;
   $parser->parse_string_document($source);
   $parser->errors_seen and die "$file: malformed POD\n";
-  my ( @sections, %section_seen, %entries, %examples );
+  my ($document, $attributes, @nodes) = @{ $parser->root };
+  my $entries = validate_structure($file, $shape, \@nodes);
+  return ($entries, extract_examples($file, $shape, \@nodes, \@lines));
+}
+
+sub validate_structure ($file, $shape, $nodes) {
+  my (@sections, %section_seen, %entries);
   my ($section, $method, $heading) = ('') x 3;
-  my ($id, $marker_line);
   my @parts = qw(Arguments Returns Failures);
   my (%body, @fields);
   my $finish = sub {
@@ -121,33 +121,10 @@ sub parse_page ($file, $shape) {
     }
     $method = '';
   };
-  for my $node (@{ $parser->root }[2 .. $#{ $parser->root }]) {
+  for my $node (@$nodes) {
     my ($kind, $attr, @content) = @$node;
     my $where = "$file:$attr->{start_line}";
     my $name = join '', map { plain_text($_) } @content;
-    if (defined $id) {
-      my $line = $attr->{start_line};
-      # A parser can drop unrelated formatter directives. Also check the
-      # source gap so a marker cannot select a later, unrelated illustration.
-      $kind eq 'Verbatim' && $name =~ /\S/ && $line > $marker_line + 1
-        && !grep { /\S/ } @lines[$marker_line .. $line - 2]
-        or die "$file:$marker_line: example '$id' must immediately precede a visible code block\n";
-      $examples{$id} = { line => $line, code => "$name\n" };
-      undef $id;
-      next;
-    }
-    if ($kind eq 'for' && ($attr->{target_matching} // '') eq 'overnet-example') {
-      $marker_line = $attr->{start_line};
-      $shape eq 'api' && $method
-        or die "$where: example marker must be inside an API method\n";
-      $attr->{'~really'} eq '=for' && $attr->{target} eq 'overnet-example'
-        && $lines[$marker_line - 1] =~ /\A=for[ \t]+overnet-example[ \t]+[a-z][a-z0-9-]*[ \t]*\r?\z/
-        && @content == 1 && $content[0][0] eq 'Data' && $name =~ /\A[a-z][a-z0-9-]*\z/
-        or die "$where: expected '=for overnet-example id' on one line\n";
-      $id = $name;
-      !exists $examples{$id} or die "$where: duplicate example '$id'\n";
-      next;
-    }
     if ($kind eq 'head1' || $kind eq 'head2') {
       $finish->();
       $heading = '';
@@ -158,6 +135,7 @@ sub parse_page ($file, $shape) {
       $section = $name;
     }
     elsif ($kind eq 'head2' && $section eq 'SUBROUTINES/METHODS') {
+      $name !~ /\A_/ or die "$where: private method '$name' cannot be documented as public\n";
       $name =~ /\A[A-Za-z_]\w*\z/a && !$entries{$name}++ or die "$where: invalid or duplicate method '$name'\n";
       $method = $name;
       %body = ();
@@ -175,14 +153,90 @@ sub parse_page ($file, $shape) {
       $body{$heading} = 1;
     }
   }
-  die "$file:$marker_line: example '$id' has no following visible code block\n" if defined $id;
   $finish->();
-  return (\@sections, \%entries, \%examples);
+  my @required = $shape eq 'api'
+    ? ('NAME', 'SYNOPSIS', 'DESCRIPTION', 'SUBROUTINES/METHODS')
+    : ('NAME', 'DESCRIPTION');
+  for my $section (@required) {
+    (@sections && shift(@sections) eq $section) or die "$file: expected section $section in order\n";
+  }
+  for my $section (@sections) {
+    die "$file: landing pages must not declare SUBROUTINES/METHODS\n"
+      if $shape eq 'landing' && $section eq 'SUBROUTINES/METHODS';
+  }
+  return \%entries;
+}
+
+sub extract_examples ($file, $shape, $nodes, $lines) {
+  my %examples;
+  my ($in_api_section, $in_method, $id, $marker_line);
+  for my $node (@$nodes) {
+    my ($kind, $attr, @content) = @$node;
+    my $where = "$file:$attr->{start_line}";
+    if (defined $id) {
+      my $line = $attr->{start_line};
+      # A parser can drop unrelated formatter directives. Also check the
+      # source gap so a marker cannot select a later, unrelated illustration.
+      my $code = $kind eq 'Verbatim' ? join('', map { plain_text($_) } @content) : '';
+      $code =~ /\S/ && $line > $marker_line + 1
+        && !grep { /\S/ } @$lines[$marker_line .. $line - 2]
+        or die "$file:$marker_line: example '$id' must immediately precede a visible code block\n";
+      $examples{$id} = { line => $line, code => "$code\n" };
+      undef $id;
+      next;
+    }
+    if ($kind eq 'head1') {
+      $in_api_section = (join '', map { plain_text($_) } @content) eq 'SUBROUTINES/METHODS';
+      $in_method = 0;
+    }
+    elsif ($kind eq 'head2') {
+      $in_method = $in_api_section;
+    }
+    if ($kind eq 'for' && ($attr->{target_matching} // '') eq 'overnet-example') {
+      $marker_line = $attr->{start_line};
+      my $name = join '', map { plain_text($_) } @content;
+      $shape eq 'api' && $in_method
+        or die "$where: example marker must be inside an API method\n";
+      $attr->{'~really'} eq '=for' && $attr->{target} eq 'overnet-example'
+        && $lines->[$marker_line - 1] =~ /\A=for[ \t]+overnet-example[ \t]+[a-z][a-z0-9-]*[ \t]*\r?\z/
+        && @content == 1 && $content[0][0] eq 'Data' && $name =~ /\A[a-z][a-z0-9-]*\z/
+        or die "$where: expected '=for overnet-example id' on one line\n";
+      $id = $name;
+      !exists $examples{$id} or die "$where: duplicate example '$id'\n";
+      next;
+    }
+  }
+  die "$file:$marker_line: example '$id' has no following visible code block\n" if defined $id;
+  return \%examples;
 }
 
 sub plain_text ($node) {
   return $node if !ref $node;
   return join '', map { plain_text($_) } @$node[2 .. $#$node];
+}
+
+# Compare bytes, just like the pass/fail check. Never write raw controls or
+# more than a short window from either side into the CI log.
+sub output_difference ($expected, $actual) {
+  my $offset = 0;
+  while ($offset < length($expected) && $offset < length($actual)
+    && substr($expected, $offset, 1) eq substr($actual, $offset, 1)) {
+    ++$offset;
+  }
+  my $byte = $offset + 1;
+  return "at byte $byte\n  expected: " . output_excerpt($expected, $offset)
+    . "\n  actual:   " . output_excerpt($actual, $offset);
+}
+
+sub output_excerpt ($output, $offset) {
+  my $start = $offset > 12 ? $offset - 12 : 0;
+  my $width = 40;
+  my $part = substr($output, $start, $width);
+  my %escape = ( "\n" => '\n', "\r" => '\r', "\t" => '\t', '"' => '\"', "\\" => '\\\\' );
+  $part =~ s/([^\x20-\x7e]|["\\])/$escape{$1} \/\/ sprintf('\x%02x', ord($1))/ge;
+  my $before = $start ? '...' : '';
+  my $after = $start + $width < length($output) ? '...' : '';
+  return $before . '"' . $part . '"' . $after;
 }
 
 sub run_perl ($label, @args) {

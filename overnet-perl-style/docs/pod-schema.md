@@ -10,7 +10,8 @@ in ordinary `.t` files.
 **API page:** start with `=head1 NAME`, `SYNOPSIS`, `DESCRIPTION`, and
 `SUBROUTINES/METHODS`, in that order. Use `=head2 method_name` for each
 method. Give its purpose in plain language, then explain `=head3 Arguments`,
-`Returns`, and `Failures`, in that order.
+`Returns`, and `Failures`, in that order. An API entry must resolve to a real
+subroutine or method, and its name cannot start with `_`.
 
 **Landing page:** start with `NAME` and `DESCRIPTION`. Point readers to
 what they should read next. No methods or runnable examples.
