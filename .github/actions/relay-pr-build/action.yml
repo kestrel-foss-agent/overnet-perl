@@ -37,10 +37,10 @@ runs:
             core-perl/maint/install-net-nostr.sh
           podman --version
           podman image inspect --format '{{.Os}}/{{.Architecture}}' "$toolchain"
-          podman run --rm --network=none --entrypoint /bin/bash "$toolchain" -euo pipefail -c '
-            rpm -qa --qf "%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\\n" | LC_ALL=C sort
+          podman run --rm --interactive --network=none --entrypoint /bin/bash "$toolchain" -euo pipefail <<'TOOLCHAIN'
+            rpm -qa --qf "%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n" | LC_ALL=C sort
             perl -V
-          '
+        TOOLCHAIN
         } > "$manifest"
         digest="$(sha256sum "$manifest" | cut -d ' ' -f1)"
         echo "key=overnet-relay-core-deps-v1-$CACHE_SCOPE-$(date -u +%G-W%V)-$digest-exact" >> "$GITHUB_OUTPUT"
@@ -88,7 +88,7 @@ runs:
         echo "Relay core dependency image: $source"
         podman run --rm --network=none --entrypoint /usr/bin/perl "$deps" \
           -MNet::Nostr::Core -MNet::Nostr::Client -MNet::Nostr::Relay -MJSON::Schema::Modern \
-          -e 'printf "%s %s\\n", $_, $_->VERSION for qw(Net::Nostr::Core Net::Nostr::Client Net::Nostr::Relay JSON::Schema::Modern);'
+          -E 'say join q{ }, $_, $_->VERSION for qw(Net::Nostr::Core Net::Nostr::Client Net::Nostr::Relay JSON::Schema::Modern);'
 
     - name: Save the trusted dependency image
       if: inputs.mode == 'seed' && steps.dependencies.outputs.source == 'fresh' && steps.cache.outputs.cache-hit != 'true'
