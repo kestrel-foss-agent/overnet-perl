@@ -37,7 +37,8 @@ Perl Style owns the Perl::Critic rules, author test templates and
 Consumers add one job calling that workflow at `@main`; a fresh run uses the
 rules and tools from the same shared revision as the workflow. Rerunning
 individual or failed jobs can reuse the original revision, so start a fresh
-run to pick up a change. The shared job prints both Git revisions.
+run to pick up a change. The workflow runs `perlcritic` directly with the shared profile and uses
+`Test::Pod` for POD syntax. Both check the component’s `lib/` directory.
 
 Repos with an existing POD coverage check can run the shared
 [coverage action](configs/github-actions/pod-coverage/action.yml) after
