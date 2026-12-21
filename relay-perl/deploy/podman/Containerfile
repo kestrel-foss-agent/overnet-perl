@@ -10,7 +10,10 @@
 #     --tag localhost/overnet-relay:latest \
 #     .
 
-FROM registry.fedoraproject.org/fedora-minimal:44@sha256:89522e12405612bdfcbf4d2c72613148747c641fba477fe8e6e709634f0e0b70 AS builder
+# Without a local PR image override, build the normal dependency stages.
+ARG RELAY_TOOLCHAIN_BASE=relay-toolchain
+ARG RELAY_DEPS_BASE=relay-core-deps
+FROM registry.fedoraproject.org/fedora-minimal:44@sha256:89522e12405612bdfcbf4d2c72613148747c641fba477fe8e6e709634f0e0b70 AS relay-toolchain
 
 # Build-only packages never cross into the final image. Weak dependencies are
 # disabled so the toolchain is explicit and reviewable.
@@ -40,13 +43,20 @@ RUN dnf5 --assumeyes \
       install git-core \
   && dnf5 clean all
 
+FROM ${RELAY_TOOLCHAIN_BASE} AS relay-core-deps
+COPY core-perl/Makefile.PL /build/dependency-metadata/core-perl/Makefile.PL
+COPY core-perl/lib/Overnet.pm /build/dependency-metadata/core-perl/lib/Overnet.pm
+COPY core-perl/maint/install-net-nostr.sh /build/dependency-metadata/core-perl/maint/install-net-nostr.sh
+RUN sh /build/dependency-metadata/core-perl/maint/install-net-nostr.sh \
+  && cpanm --installdeps /build/dependency-metadata/core-perl \
+  && rm -rf /build/dependency-metadata
+
+FROM ${RELAY_DEPS_BASE} AS builder
 WORKDIR /build
 COPY core-perl core-perl
 COPY relay-perl relay-perl
 
-RUN sh /build/core-perl/maint/install-net-nostr.sh \
-  && cpanm --installdeps /build/core-perl \
-  && cd /build/core-perl \
+RUN cd /build/core-perl \
   && perl Makefile.PL \
   && make test \
   && make pure_install \

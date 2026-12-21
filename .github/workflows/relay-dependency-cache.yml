@@ -1,0 +1,36 @@
+name: Warm relay dependency cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/relay-dependency-cache.yml'
+      - '.github/actions/relay-pr-build/**'
+      - '.containerignore'
+      - '.dockerignore'
+      - 'core-perl/Makefile.PL'
+      - 'core-perl/lib/Overnet.pm'
+      - 'core-perl/maint/install-net-nostr.sh'
+      - 'relay-perl/deploy/podman/Containerfile'
+  schedule:
+    - cron: '11 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    if: github.repository == 'overnet-project/overnet-perl' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: relay-dependency-cache-seed
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Seed the PR dependency image
+        uses: ./.github/actions/relay-pr-build
+        with:
+          mode: seed

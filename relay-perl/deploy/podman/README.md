@@ -135,6 +135,23 @@ shared libraries and certificates, installed CPAN and Overnet modules, and the
 two service scripts. It does not contain the source trees, package manager,
 compiler, build tools, shell, or build-only `Alien::cmake3` payload.
 
+### Pull-request build cache
+
+GitHub CI can reuse the Core Perl dependency image seeded by the separate
+**Warm relay dependency cache** workflow on `main`. The cache key includes the
+pinned Fedora base, installed Perl and toolchain, the dependency build
+recipe and inputs, and the current UTC week. An exact miss builds the
+dependencies normally. Pull requests only read the shared cache; they cannot
+update it.
+
+The cached image does not include the project source or the final relay.
+Pull requests still build and test the checked-out source, assemble the final
+image, run its audit and both smoke tests, and produce an SBOM. Quay publishing
+does not use the cache. A new commit image is built with fresh dependency
+resolution before it can be published. A recovery rerun may verify and reuse
+an already-published immutable commit digest, without building a new artifact
+or using the dependency cache.
+
 ## Runtime security
 
 The final image runs as numeric UID/GID `10001:10001`. Both Quadlet units make
