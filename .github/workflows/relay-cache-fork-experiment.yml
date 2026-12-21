@@ -1,73 +1,127 @@
-name: Isolated shared relay-cache validation
+name: Isolated CPAN freshness probe against the relay cache
 on:
   push:
     branches: ['bench/relay-shared-cache-20261221']
 permissions:
   contents: read
 jobs:
-  validate:
-    cache-mode: read
+  probe:
     if: github.repository == 'kestrel-foss-agent/overnet-perl'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    cache-mode: read
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Choose the bounded experiment case
-        id: case
-        shell: bash
-        run: |
-          mode=read
-          case "$(git log -1 --format=%s)" in
-            'Experiment: seed relay dependency image') mode=seed; expected=fresh ;;
-            'Experiment: edit relay source only') expected=cache ;;
-            'Experiment: edit a dependency input') expected=fresh ;;
-            *) exit 1 ;;
-          esac
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "expected=$expected" >> "$GITHUB_OUTPUT"
-      - name: Build from the exact saved dependency image or on a true miss
-        id: deps
-        uses: ./.github/actions/relay-pr-build
+      - name: Restore the previous experiment's exact archived stage
+        id: archived
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          mode: ${{ steps.case.outputs.mode }}
-          cache-scope: isolated-exp-20261221
-      - name: Check the cache decision
+          path: ${{ runner.temp }}/overnet-relay-core-deps/image.tar
+          key: overnet-relay-core-deps-v1-isolated-exp-20261221-2026-W52-2484e6c7942e7dcd939c7283dda929dac97ebe028d45d2c8ee8ad5f9ced57c13-exact
+      - name: Compare actual installed archives with the current public index
         shell: bash
         env:
-          OBSERVED: ${{ steps.deps.outputs.dependency-source }}
-          EXPECTED: ${{ steps.case.outputs.expected }}
+          EXACT: ${{ steps.archived.outputs.cache-hit }}
         run: |
-          echo "CACHE-EXPERIMENT expected=$EXPECTED observed=$OBSERVED"
-          test "$OBSERVED" = "$EXPECTED"
-      - name: Smoke both relay modes
-        if: steps.case.outputs.mode == 'read'
-        shell: bash
-        run: |
-          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
-          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci relay-perl/deploy/podman/overnet-authority-relay.container
-
-  fresh-control:
-    if: >-
-      github.repository == 'kestrel-foss-agent/overnet-perl' &&
-      github.event.head_commit.message == 'Experiment: edit a dependency input'
-    runs-on: ubuntu-latest
-    cache-mode: none
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Run the publish build command without publication
-        shell: bash
-        run: |
-          podman build --no-cache \
-            --build-arg BUILD_DATE=experiment \
-            --build-arg VERSION="sha-${GITHUB_SHA}" \
-            --build-arg VCS_REF="$GITHUB_SHA" \
-            --file relay-perl/deploy/podman/Containerfile \
-            --tag overnet-relay:ci \
-            "$GITHUB_WORKSPACE"
-          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
-          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci relay-perl/deploy/podman/overnet-authority-relay.container
+          set -euo pipefail
+          test "$EXACT" = true
+          probe="$RUNNER_TEMP/cpan-freshness.pl"
+          cat > "$probe" <<'FRESHNESS_PROBE'
+          #!/usr/bin/env perl
+          use v5.36;
+          
+          use Config qw(%Config);
+          use JSON::PP qw(decode_json encode_json);
+          use Time::Piece;
+          
+          my $mode = shift // q{};
+          my @paths = @ARGV;
+          my $module_re = qr/\A[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/a;
+          my $archive_re = qr{\A[A-Z]/[A-Z]{2}/[A-Z0-9][A-Z0-9_-]*/[A-Za-z0-9][A-Za-z0-9._+~-]*\z};
+          
+          sub read_json ($file) {
+              open my $fh, '<:raw', $file or die "$file: $!\n";
+              local $/;
+              return decode_json(<$fh>);
+          }
+          
+          if ($mode eq 'collect') {
+              # cpanm puts receipts below sitelibexp/archname on a system install.
+              @paths = ("$Config{sitelibexp}/$Config{archname}", @Config{qw(sitearchexp sitelibexp)})
+                  unless @paths;
+              my %archives;
+              for my $root (@paths) {
+                  for my $file (glob "$root/.meta/*/install.json") {
+                      my $receipt = read_json($file);
+                      my ($name, $target, $path) = @{$receipt}{qw(name target pathname)};
+                      # Prefer the module cpanm resolved, rather than the distribution name.
+                      $name = $target if defined($target) && !ref($target) && $target =~ $module_re;
+                      die "Unusable cpanm receipt in $file\n"
+                          unless defined($name) && $name =~ $module_re && defined($path) && $path =~ $archive_re;
+                      die "Conflicting cpanm receipts for $name\n"
+                          if exists $archives{$name} && $archives{$name} ne $path;
+                      $archives{$name} = $path;
+                  }
+              }
+              die "The dependency image has no cpanm receipts\n" unless %archives;
+              say encode_json(\%archives);
+              exit 0;
+          }
+          
+          die "Usage: $0 collect [site-lib ...] | check RECEIPTS < CPAN-INDEX\n"
+              unless $mode eq 'check' && @paths == 1;
+          my $expected = read_json($paths[0]);
+          die "Invalid dependency receipts\n" unless ref($expected) eq 'HASH' && keys %$expected;
+          
+          my ($count, $updated, $header_end);
+          while (<STDIN>) {
+              if (/\A\s*\z/) { $header_end = 1; last; }
+              $count = $1 if /\ALine-Count:\s+(\d+)\s*\z/;
+              $updated = $1 if /\ALast-Updated:\s+(.+?)\s*\z/;
+          }
+          die "Incomplete CPAN index header\n" unless $header_end && $count && $updated;
+          my $age = time - Time::Piece->strptime($updated, '%a, %d %b %Y %T GMT')->epoch;
+          die "CPAN index is not current ($updated)\n" if $age < -300 || $age > 172_800;
+          
+          my %current;
+          my $lines = 0;
+          while (<STDIN>) {
+              ++$lines;
+              my ($module, undef, $archive) = split;
+              next unless defined($module) && exists $expected->{$module};
+              die "Invalid or duplicate CPAN index entry for $module\n"
+                  unless defined($archive) && $archive =~ $archive_re && !exists $current{$module};
+              $current{$module} = $archive;
+          }
+          die "Incomplete CPAN index ($lines of $count rows)\n" unless $lines && $lines == $count;
+          
+          my $changed = 0;
+          for my $module (sort keys %$expected) {
+              my $was = $expected->{$module};
+              die "Invalid receipt for $module\n"
+                  unless $module =~ $module_re && defined($was) && !ref($was) && $was =~ $archive_re;
+              my $now = $current{$module} // '(not indexed)';
+              next if $now eq $was;
+              say "CPAN $module selection changed: $was -> $now";
+              ++$changed;
+          }
+          exit 1 if $changed;
+          say "CPAN index matches all ", scalar(keys %$expected), " installed distributions";
+          FRESHNESS_PROBE
+          podman load --input "$RUNNER_TEMP/overnet-relay-core-deps/image.tar"
+          image=localhost/overnet-relay-core-deps:ci
+          expected="$RUNNER_TEMP/receipts.json"
+          podman run --rm --interactive --pull=never --network=none --entrypoint /usr/bin/perl \
+            "$image" - collect < "$probe" > "$expected"
+          perl -MJSON::PP -0777 -ne 'print "Captured installed receipts: ", scalar(keys %{decode_json($_)}), "\n"' "$expected"
+          TIMEFORMAT='Full CPAN fetch, decompression and comparison: %3R seconds'
+          if time curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 8 --max-time 20 --header 'Cache-Control: no-cache' \
+              https://www.cpan.org/modules/02packages.details.txt.gz \
+              | gzip -dc | LC_ALL=C perl "$probe" check "$expected"; then
+            echo "LIVE-PROBE cache-current=true"
+          else
+            echo "LIVE-PROBE cache-current=false (would rebuild)"
+          fi
