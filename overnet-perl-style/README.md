@@ -32,21 +32,14 @@ Install the shared local pre-commit hook:
 
 ## Shared CI checks
 
-Perl Style owns the Perl::Critic rules, author test templates and
-[the reusable style workflow](../.github/workflows/perl-author-style.yml).
-Consumers add one job calling that workflow at `@main`; a fresh run uses the
-rules and tools from the same shared revision as the workflow. Rerunning
-individual or failed jobs can reuse the original revision, so start a fresh
-run to pick up a change. The workflow runs `perlcritic` directly with the shared profile and uses
-`Test::Pod` for POD syntax. Both check the component’s `lib/` directory.
+Perl Style owns the [shared workflow](../.github/workflows/perl-author-style.yml)
+for Perl Critic and POD syntax. Repos call it on `main`, so their next fresh CI
+run picks up changes automatically. Updating it doesn't trigger CI in other repos.
 
-Repos with an existing POD coverage check can run the shared
-[coverage action](configs/github-actions/pod-coverage/action.yml) after
-their normal dependency setup. App dependencies, documented API inventories,
-example expectations and fixtures stay with the app. The author workflow can also
-keep a repo’s existing module-exclusion list without copying the rest of the profile.
-This doesn't enroll new repos or modules in either coverage or runnable examples. Keep the old CI
-checks during rollout until the shared and old runs agree.
+Repos that already check POD coverage can use the
+[shared coverage action](configs/github-actions/pod-coverage/action.yml).
+Dependencies, local exceptions, API lists, and example expectations stay in each repo.
+This rollout doesn't enable any new coverage checks or runnable examples.
 
 ## Optional POD example checks
 
