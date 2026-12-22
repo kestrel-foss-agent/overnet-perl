@@ -1,0 +1,108 @@
+name: Relay scenario profile
+
+on:
+  push:
+    branches: [experiment/relay-coverage-scenario-profile-20261221]
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 33
+    cache-mode: none
+    env:
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/irc-server/lib
+      PERL_LOCAL_LIB_ROOT: /home/runner/perl5
+      PERL_MB_OPT: --install_base /home/runner/perl5
+      PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 90d8e45d6bdb30139ac8e822302f67e4b3cf6a0a
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/irc-server
+          ref: d16db4818d237b389a3190e2aff65073fce6f48e
+          path: irc-server
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: overnet-project/spec
+          ref: 77a053ce246cc62feeea15acd64854d8902cadfb
+          path: spec
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2
+        with:
+          perl-version: '5.40'
+      - name: Install the same test dependencies
+        run: |
+          sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
+          cpanm --local-lib ~/perl5 --installdeps ./core-perl
+          cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
+          cpanm --local-lib ~/perl5 --notest Devel::Cover
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+      - name: Install an external Test2 timing observer
+        run: |
+          cat > "$RUNNER_TEMP/RelayScenarioTiming.pm" <<'OBSERVE'
+          package RelayScenarioTiming;
+          use strict;
+          use warnings;
+          sub import {
+            my ($suite) = $0 =~ m{(?:\A|/)t/(program-irc-server(?:-relay)?)\.t\z};
+            return unless defined $suite;
+            require Time::HiRes;
+            require Test2::API;
+            require IO::Handle;
+            my $log = "$ENV{RUNNER_TEMP}/$ENV{PROFILE_MODE}-$suite.tsv";
+            open my $out, '>', $log or die "$log: $!";
+            $out->autoflush(1);
+            my $pid = $$;
+            my @last = (Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()), times);
+            Test2::API::test2_add_callback_post_load(sub {
+              Test2::API::test2_stack()->top->listen(sub {
+                my (undef, $event) = @_;
+                return unless $$ == $pid && $event->isa('Test2::Event::Subtest');
+                my @now = (Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()), times);
+                printf {$out} "%.3f\t%.3f\t%.3f\t%s\n",
+                  $now[0]-$last[0], $now[1]+$now[2]-$last[1]-$last[2],
+                  $now[3]+$now[4]-$last[3]-$last[4], $event->name;
+                @last = @now;
+              });
+            });
+          }
+          1;
+          OBSERVE
+          perl -c "$RUNNER_TEMP/RelayScenarioTiming.pm"
+      - name: Profile plain IRC integration tests
+        working-directory: relay-perl
+        env:
+          PROFILE_MODE: plain
+        run: |
+          export PERL5OPT="-I$RUNNER_TEMP -MRelayScenarioTiming"
+          prove -Ilib t/program-irc-server.t t/program-irc-server-relay.t
+      - name: Profile the unchanged full coverage gate
+        working-directory: relay-perl
+        env:
+          PROFILE_MODE: coverage
+          OVERNET_COVERAGE: '1'
+          HARNESS_OPTIONS: 'j2'
+          HARNESS_TIMER: '1'
+        run: |
+          export PERL5OPT="-I$RUNNER_TEMP -MRelayScenarioTiming"
+          SECONDS=0
+          prove -l -v xt/author/devel-cover.t
+          echo "COVERAGE_WALL_SECONDS=$SECONDS"
+      - name: Print observed scenario timings
+        if: always()
+        run: |
+          shopt -s nullglob
+          for log in "$RUNNER_TEMP"/*-program-irc-server*.tsv; do
+            echo "::group::$(basename "$log")"
+            printf 'wall_s\tself_cpu_s\tchild_cpu_s\tsubtest\n'
+            cat "$log"
+            echo "::endgroup::"
+          done
