@@ -8,11 +8,9 @@ together as the Overnet platform. Each component can be built independently:
 - `adapter-irc-perl/` - IRC protocol adapter
 - `adapter-postfix-perl/` - standalone inbound Postfix adapter
 - `adapter-dovecot/` - standalone read-only Dovecot storage plugin (native C)
-- `overnet-perl-style/` - shared Perl::Critic policy distribution and tooling
+- `overnet-perl-style/` - shared Perl development standards and tooling
 
-The scalable system-test harness and deployable IRC service remain in the
-separate [`overnet-burner`](https://github.com/overnet-project/overnet-burner)
-and [`irc-server`](https://github.com/overnet-project/irc-server) repositories.
+Overnet applications are maintained in separate repositories.
 The authoritative protocol specification remains in the separate
 [`spec`](https://github.com/overnet-project/spec) repository.
 
@@ -33,31 +31,17 @@ guide these checks in the current implementation.
 
 ## Development
 
-The machine-local root `.plx` layout selects the shared project Perl and source
-libraries. Because component directories no longer contain nested Git
-repositories, `plx` can discover that layout from any distribution directory.
-Run each distribution's tests from its own root so relative test paths behave
-the same way they do in CI:
+Run tests from the distribution directory with its dependencies installed. For
+example, to run the Core tests from the repository root:
 
 ```bash
-cd core-perl && plx prove -r t/ xt/author/
-cd ../relay-perl && plx prove -r t/ xt/author/
-cd ../adapter-irc-perl && plx prove -r t/ xt/author/
-cd ../overnet-perl-style && plx prove -r t/ xt/author/
-```
-
-Local checkouts of the separate Burner and IRC repositories are ignored at the
-monorepo root. Run their commands through the root `plx` environment so they use
-the same project Perl and active monorepo sources. For example:
-
-```bash
-plx bash -c 'cd overnet-burner && prove -r -l t/ xt/author/'
+cd core-perl
+prove -lr t/ xt/author/
 ```
 
 Consult the relevant component README and tests before changing a component.
 
-The shared Markdown workflow follows Spec's `main` branch so its rules update
-in one place. Other external GitHub Actions are pinned to full commit SHAs, with release comments
+Third-party GitHub Actions are pinned to full commit SHAs, with release comments
 kept beside the pins for review. `t/github-actions-pinning.t` enforces that
 policy across every workflow, and Dependabot proposes weekly updates to the
 pinned references.
