@@ -1,0 +1,54 @@
+name: Check installed Firefox connector
+on:
+  push:
+    branches: ['verify/firefox-installed-connector']
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2
+        with:
+          perl-version: '5.40'
+      - name: Install Core normally into this disposable Perl
+        run: |
+          perl_bin="$(perl -MConfig -e 'print $Config{sitebin}')"
+          perl_lib="$(perl -MConfig -e 'print $Config{sitelib}')"
+          mkdir -p "$perl_bin" "$perl_lib"
+          unset PERL_LOCAL_LIB_ROOT PERL_MM_OPT PERL_MB_OPT PERL5LIB
+          cpanm --notest ./core-perl
+          printf '%s\n' "$perl_bin" >> "$GITHUB_PATH"
+      - name: Exercise the registered host and detached agent without any checkout or Perl environment
+        run: |
+          temp="$(mktemp -d)"
+          cd "$temp"
+          registrar="$(command -v overnet-auth-register-firefox.pl)"
+          case "$registrar" in "$GITHUB_WORKSPACE"/*) exit 1;; esac
+          env -i HOME="$temp" PATH=/usr/bin:/bin REGISTRAR="$registrar" /usr/bin/python3 - <<'PY'
+          import json, os, pathlib, socket, stat, struct, subprocess
+          home = pathlib.Path.home()
+          ext = home / "my extension.json"
+          ext.write_text(json.dumps({"browser_specific_settings":{"gecko":{"id":"fixture@example.test"}}}))
+          conf = home / "agent's config.json"
+          sock = home / "agent's socket"
+          conf.write_text(json.dumps({"daemon":{"endpoint":str(sock)}}))
+          subprocess.run([os.environ['REGISTRAR'], '--config-file',str(conf),'--extension-manifest',str(ext)],check=True)
+          manifest = home / '.mozilla/native-messaging-hosts/org.overnet.auth.json'
+          meta = json.loads(manifest.read_text())
+          launcher = pathlib.Path(meta['path'])
+          assert meta['allowed_extensions'] == ['fixture@example.test']
+          assert stat.S_IMODE(manifest.stat().st_mode) == 0o600
+          assert stat.S_IMODE(launcher.stat().st_mode) == 0o700
+          assert not sock.exists()
+          msg = json.dumps({'type':'request','method':'agent.info','id':'installed-host'}).encode()
+          run = subprocess.run([launcher,str(manifest),'fixture@example.test'],input=struct.pack('=I',len(msg))+msg,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=15,env={'HOME':str(home),'PATH':'/no-tools'})
+          assert not run.stderr,run.stderr
+          assert struct.unpack('=I',run.stdout[:4])[0] == len(run.stdout)-4
+          reply=json.loads(run.stdout[4:])
+          if not reply['ok'] and pathlib.Path(str(sock)+'.log').exists(): print(pathlib.Path(str(sock)+'.log').read_text())
+          assert reply['ok'] and reply['id']=='installed-host' and sock.is_socket(),reply
+          print('Installed native host started the installed auth agent and returned agent.info with no developer environment.')
+          PY
