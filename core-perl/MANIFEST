@@ -2,7 +2,7 @@
 bin/overnet-auth.pl
 bin/overnet-auth-agent.pl
 bin/overnet-auth-native.pl
-deploy/native-messaging/install-firefox.pl
+bin/overnet-auth-register-firefox.pl
 lib/Overnet.pm
 lib/Overnet/Auth/Agent.pm
 lib/Overnet/Auth/Backend.pm

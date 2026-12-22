@@ -15,7 +15,9 @@ WriteMakefile(
   VERSION_FROM       => 'lib/Overnet.pm',
   LICENSE            => 'gpl_3',
   MIN_PERL_VERSION   => '5.040',
-  EXE_FILES          => ['bin/overnet-auth.pl', 'bin/overnet-auth-agent.pl', 'bin/overnet-auth-native.pl',],
+  EXE_FILES => [
+    'bin/overnet-auth.pl', 'bin/overnet-auth-agent.pl', 'bin/overnet-auth-native.pl', 'bin/overnet-auth-register-firefox.pl',
+  ],
   CONFIGURE_REQUIRES => {
     'ExtUtils::MakeMaker' => 0,
   },

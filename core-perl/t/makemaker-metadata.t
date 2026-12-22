@@ -29,7 +29,7 @@ is(
 );
 is(
   $args->{EXE_FILES},
-  ['bin/overnet-auth.pl', 'bin/overnet-auth-agent.pl', 'bin/overnet-auth-native.pl',],
+  ['bin/overnet-auth.pl', 'bin/overnet-auth-agent.pl', 'bin/overnet-auth-native.pl', 'bin/overnet-auth-register-firefox.pl',],
   'auth scripts are installed',
 );
 

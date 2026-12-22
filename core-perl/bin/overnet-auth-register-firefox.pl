@@ -2,33 +2,30 @@
 
 use strictures 2;
 use Carp       qw(croak);
-use Cwd        qw(abs_path getcwd);
 use English    qw(-no_match_vars);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempfile);
-use FindBin;
+use FindBin      qw($RealBin);
 use Getopt::Long qw(GetOptions);
 use JSON         ();
 use Overnet::Auth::Config;
 
-my $workspace = getcwd();
-my ($config_file, $manifest_dir, $help);
+my ($config_file, $extension_manifest, $manifest_dir, $help);
 GetOptions(
-  'config-file=s'  => \$config_file,
-  'workspace=s'    => \$workspace,
-  'manifest-dir=s' => \$manifest_dir,
-  'help'           => \$help,
+  'config-file=s'        => \$config_file,
+  'extension-manifest=s' => \$extension_manifest,
+  'manifest-dir=s'       => \$manifest_dir,
+  'help'                 => \$help,
 ) or croak _usage();
 
 if ($help) {
   print {*STDOUT} _usage() or croak "Write usage failed: $OS_ERROR";
   exit 0;
 }
-croak _usage()                                              if !defined($config_file) || !length($config_file);
-croak 'This development installer currently supports Linux' if $OSNAME ne 'linux';
-$workspace = abs_path($workspace);
-croak 'Choose the top-level workspace containing .plx' if !defined($workspace) || !-d "$workspace/.plx";
+croak _usage() if !defined($config_file) || !length($config_file);
+croak _usage() if !defined($extension_manifest) || !length($extension_manifest);
+croak 'Firefox registration currently supports Linux' if $OSNAME ne 'linux';
 $config_file = File::Spec->rel2abs($config_file);
 my $endpoint = Overnet::Auth::Config->load_file(path => $config_file)->endpoint;
 croak 'Auth-agent config must contain daemon.endpoint' if !defined($endpoint) || ref($endpoint) || !length($endpoint);
@@ -36,13 +33,9 @@ $endpoint = File::Spec->rel2abs($endpoint);
 $manifest_dir //= File::Spec->catdir($ENV{HOME}, '.mozilla', 'native-messaging-hosts');
 $manifest_dir = File::Spec->rel2abs($manifest_dir);
 
-my ($plx) = grep { -f $_ && -x $_ } map { File::Spec->catfile($_, 'plx') } File::Spec->path();
-croak 'plx must be available on PATH' if !defined $plx;
-$plx = abs_path($plx);
-my $host = abs_path(File::Spec->catfile($FindBin::Bin, '..', '..', 'bin', 'overnet-auth-native.pl'));
-croak 'Native host script is missing' if !defined $host;
-my $manifest_path = File::Spec->catfile($workspace, 'repos', 'overnet-client', 'manifests', 'firefox.json');
-open my $input, '<:raw', $manifest_path or croak "Read $manifest_path failed: $OS_ERROR";
+my $host = File::Spec->catfile($RealBin, 'overnet-auth-native.pl');
+croak "Native host script is missing: $host" if !-f $host || !-x $host;
+open my $input, '<:raw', $extension_manifest or croak "Read $extension_manifest failed: $OS_ERROR";
 my $source = do { local $INPUT_RECORD_SEPARATOR; <$input> };
 close $input or croak "Close manifest failed: $OS_ERROR";
 my $extension = JSON->new->utf8->decode($source);
@@ -51,7 +44,7 @@ croak 'Firefox extension ID is missing' if !defined($id) || ref($id) || !length(
 
 make_path($manifest_dir, {mode => oct('0700')});
 my $launcher = File::Spec->catfile($manifest_dir, 'org.overnet.auth.sh');
-my @command  = ($plx, '--base', $workspace, $host, '--auth-sock', $endpoint, '--config-file', $config_file);
+my @command  = ($EXECUTABLE_NAME, $host, '--auth-sock', $endpoint, '--config-file', $config_file);
 _write_file($launcher, "#!/bin/sh\nexec " . join(q{ }, map { _shell_quote($_) } @command) . ' "$@"' . "\n",
   oct('0700'));
 my $registration = File::Spec->catfile($manifest_dir, 'org.overnet.auth.json');
@@ -90,10 +83,9 @@ sub _write_file {
 
 sub _usage {
   return <<'USAGE';
-Usage: install-firefox.pl --config-file PATH [--workspace PATH] [--manifest-dir PATH]
+Usage: overnet-auth-register-firefox.pl --config-file PATH --extension-manifest PATH [--manifest-dir PATH]
 
-Run through plx from the top-level Overnet workspace. Registers a development
-launcher using this checkout and its plx configuration for the current user.
-The connector starts the configured auth agent when needed.
+Register the installed native host for the extension identified by its Firefox
+manifest. The connector starts the configured auth agent when needed.
 USAGE
 }
