@@ -68,48 +68,37 @@ runs:
         label=io.overnet.relay.core-deps.input-digest
         source=fresh
         cpan_current() {
-          # cpanm resolves the current archive for every previously installed
-          # CPAN distribution, including indirect dependencies, without installing.
-          timeout --kill-after=5s 25s podman run --rm --pull=never --interactive \
-            --entrypoint /usr/bin/perl "$deps" - <<'CPAN'
-            use v5.36;
-            use Config qw(%Config);
-            use File::Temp qw(tempdir);
-            use JSON::PP qw(decode_json);
+          local records current
+          local -a modules
+          # Wrap each receipt in its own array so jq also rejects empty files.
+          records=$(podman run --rm --pull=never --network=none --entrypoint /bin/bash "$deps" -euo pipefail -c '
+            layout=$(perl -V:sitelibexp -V:sitearchexp -V:archname | cut -d "$(printf "\047")" -f2)
+            mapfile -t paths <<< "$layout"
+            [[ ${#paths[@]} == 3 ]]
+            shopt -s nullglob
+            receipts=("${paths[0]}/${paths[2]}"/.meta/*/install.json "${paths[1]}"/.meta/*/install.json \
+              "${paths[0]}"/.meta/*/install.json)
+            ((${#receipts[@]})) || { echo "No installed cpanm distributions" >&2; exit 1; }
+            for receipt in "${receipts[@]}"; do
+              printf "[\n"; cat "$receipt"; printf "\n]\n"
+            done
+          ' | jq -er '
+            def cpan_module: strings | select(test("\\A[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*\\z"));
+            if length != 1 then error("Unusable cpanm receipt") else .[0] end
+            | [((.target | cpan_module) // (.name | cpan_module) // error("No cpanm module name")),
+               ((.pathname | strings | capture("\\A[A-Z]/[A-Z]{2}/(?<archive>[A-Z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._+~-]*)\\z").archive)
+                // error("No cpanm archive path"))]
+            | @tsv
+          ' | LC_ALL=C sort -u) || return 1
 
-            my @roots = @ARGV ? @ARGV
-                : ("$Config{sitelibexp}/$Config{archname}", @Config{qw(sitearchexp sitelibexp)});
-            my %installed;
-            my $module_name = qr/\A[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/a;
-            for my $root (@roots) {
-                for my $file (glob "$root/.meta/*/install.json") {
-                    open my $fh, '<:raw', $file or die "$file: $!\n";
-                    my ($name, $target, $path) =
-                        @{decode_json(do { local $/; <$fh> })}{qw(name target pathname)};
-                    $name = $target if defined($target) && $target =~ $module_name;
-                    my ($archive) = ($path // q{}) =~ m{\A[A-Z]/[A-Z]{2}/([A-Z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._+~-]*)\z};
-                    die "Unusable cpanm receipt: $file\n" unless defined($name) && $name =~ $module_name
-                        && defined($archive) && ($installed{$name} // $archive) eq $archive;
-                    $installed{$name} = $archive;
-                }
-            }
-            my @modules = sort keys %installed;
-            die "No installed cpanm distributions found\n" unless @modules;
-
-            # A new home prevents cpanm from falling back to an old local index.
-            local $ENV{PERL_CPANM_HOME} = tempdir(CLEANUP => 1);
-            local $ENV{PERL_CPANM_OPT} = q{};
-            open my $info, '-|', 'cpanm', '--local-lib', "$ENV{PERL_CPANM_HOME}/local",
-                '--from', 'https://www.cpan.org/', '--info', @modules
-                or die "Cannot run cpanm: $!\n";
-            my @current = <$info>;
-            close $info or die "cpanm could not resolve every installed distribution\n";
-            chomp @current;
-            my @expected = @installed{@modules};
-            die "cpanm returned a changed or incomplete archive list\n"
-                unless join("\n", @current) eq join("\n", @expected);
-            say "cpanm confirmed ", scalar(@modules), " installed CPAN distributions";
-        CPAN
+          mapfile -t modules < <(cut -f1 <<< "$records")
+          current=$(timeout --kill-after=5s 25s podman run --rm --pull=never --entrypoint /bin/bash "$deps" -eu -c '
+            PERL_CPANM_HOME=$(mktemp -d)
+            export PERL_CPANM_HOME PERL_CPANM_OPT=
+            cpanm --local-lib "$PERL_CPANM_HOME/local" --from https://www.cpan.org/ --info "$@"
+          ' cpanm "${modules[@]}") || return 1
+          diff -u --label installed --label current <(cut -f2 <<< "$records") - <<< "$current" || return 1
+          echo "cpanm confirmed ${#modules[@]} installed CPAN distributions"
         }
         if [[ "$EXACT_HIT" == true && -s "$archive" ]]; then
           if podman load --input "$archive" \

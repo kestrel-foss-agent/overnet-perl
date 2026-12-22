@@ -11,8 +11,8 @@ use Test::More;
 my $action = "$Bin/../.github/actions/relay-pr-build/action.yml";
 open my $yaml, '<', $action or die "$action: $!";
 my $source = do { local $/; <$yaml> };
-my ($probe) = $source =~ /<<'CPAN'\n(.*?)^ +CPAN$/ms;
-ok defined($probe), 'the cache action has an inline cpanm check';
+my ($probe) = $source =~ /^( {8}cpan_current\(\) \{\n.*?^ {8}\})$/ms;
+ok defined($probe), 'the cache action has an inline jq and cpanm check';
 
 my $root = tempdir(CLEANUP => 1);
 my $parent = 'L/LO/LOCAL/Local-Parent-1.00.tar.gz';
@@ -32,6 +32,23 @@ sub receipt ($dist, $module, $path) {
     }));
 }
 
+write_file("$root/probe.sh", "set -euo pipefail\ndeps=fixture\n$probe\ncpan_current\n");
+write_file("$root/podman", <<'PODMAN');
+#!/bin/bash
+set -eu
+while [[ "$1" != /bin/bash ]]; do shift; done
+shift 2
+exec bash "$@"
+PODMAN
+write_file("$root/perl", <<'PERL');
+#!/bin/bash
+set -eu
+if [[ "$*" == '-V:sitelibexp -V:sitearchexp -V:archname' ]]; then
+    printf "sitelibexp='%s/site';\nsitearchexp='%s';\narchname='arch';\n" "$RECEIPTS" "$RECEIPTS"
+else
+    exec "$TEST_PERL" "$@"
+fi
+PERL
 write_file("$root/cpanm", <<'CPANM');
 #!/usr/bin/env perl
 use strict;
@@ -47,16 +64,18 @@ print "LOCAL/Local-Parent-", ($ENV{LOOKUP} eq 'parent-update' ? '1.01' : '1.00')
     unless $ENV{LOOKUP} eq 'partial';
 exit 1 if $ENV{LOOKUP} eq 'bad-status';
 CPANM
-chmod oct(755), "$root/cpanm" or die "chmod cpanm: $!";
+chmod oct(755), map { "$root/$_" } qw(cpanm perl podman);
 
 sub lookup ($mode, $receipts = $root) {
     local $ENV{PATH} = "$root:$ENV{PATH}";
     local $ENV{LOOKUP} = $mode;
+    local $ENV{RECEIPTS} = $receipts;
+    local $ENV{TEST_PERL} = $^X;
+    local $ENV{TMPDIR} = $root;
     local $ENV{PERL_CPANM_OPT} = '--notest';
     local $ENV{PERL_CPANM_HOME} = '/does-not-exist';
     my $stderr = gensym;
-    my $pid = open3(my $stdin, my $stdout, $stderr, $^X, '-', $receipts);
-    print {$stdin} $probe;
+    my $pid = open3(my $stdin, my $stdout, $stderr, 'bash', "$root/probe.sh");
     close $stdin;
     local $/;
     my $out = <$stdout> // q{};
@@ -86,8 +105,19 @@ for my $case (
 ok $status, 'no receipts means no cache hit';
 like $output, qr/No installed cpanm distributions/, 'missing receipts are diagnosed';
 
-write_file("$root/.meta/Local-Leaf-1.00/install.json", '{}');
+my $leaf_receipt = "$root/.meta/Local-Leaf-1.00/install.json";
+write_file($leaf_receipt, " \n");
+($status, $output) = lookup('unchanged');
+ok $status, 'a blank receipt cannot disappear from the inventory';
+like $output, qr/Unusable cpanm receipt/, 'empty receipt is diagnosed';
+
+write_file($leaf_receipt, '{}');
 ($status, $output) = lookup('unchanged');
 ok $status, 'unusable cpanm metadata cannot vouch for a cache hit';
-like $output, qr/Unusable cpanm receipt/, 'bad metadata is diagnosed';
+like $output, qr/No cpanm module name/, 'bad metadata is diagnosed';
+
+receipt('Local-Leaf-1.00', 'Local::Leaf', 'not-an-archive');
+($status, $output) = lookup('unchanged');
+ok $status, 'a malformed archive path is rejected';
+like $output, qr/No cpanm archive path/, 'bad archive is diagnosed';
 done_testing;
