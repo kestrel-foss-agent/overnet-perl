@@ -33,7 +33,6 @@ runs:
           sha256sum \
             "$cfile" .containerignore .dockerignore \
             .github/actions/relay-pr-build/action.yml \
-            .github/actions/relay-pr-build/cpan-freshness.pl \
             core-perl/Makefile.PL core-perl/lib/Overnet.pm \
             core-perl/maint/install-net-nostr.sh
           podman --version
@@ -67,18 +66,50 @@ runs:
         deps=localhost/overnet-relay-core-deps:ci
         archive="$RUNNER_TEMP/overnet-relay-core-deps/image.tar"
         label=io.overnet.relay.core-deps.input-digest
-        probe=.github/actions/relay-pr-build/cpan-freshness.pl
-        index="$RUNNER_TEMP/overnet-relay-core-deps/cpan-index.gz"
-        receipts="$RUNNER_TEMP/overnet-relay-core-deps/receipts.json"
         source=fresh
         cpan_current() {
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-            --connect-timeout 8 --max-time 20 --header 'Cache-Control: no-cache' \
-            --output "$index" https://www.cpan.org/modules/02packages.details.txt.gz \
-            || return 1
-          podman run --rm --interactive --network=none --entrypoint /usr/bin/perl \
-            "$deps" - collect < "$probe" > "$receipts" || return 1
-          gzip -dc "$index" | LC_ALL=C perl "$probe" check "$receipts"
+          # cpanm resolves the current archive for every previously installed
+          # CPAN distribution, including indirect dependencies, without installing.
+          timeout --kill-after=5s 25s podman run --rm --pull=never --interactive \
+            --entrypoint /usr/bin/perl "$deps" - <<'CPAN'
+            use v5.36;
+            use Config qw(%Config);
+            use File::Temp qw(tempdir);
+            use JSON::PP qw(decode_json);
+
+            my @roots = @ARGV ? @ARGV
+                : ("$Config{sitelibexp}/$Config{archname}", @Config{qw(sitearchexp sitelibexp)});
+            my %installed;
+            my $module_name = qr/\A[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/a;
+            for my $root (@roots) {
+                for my $file (glob "$root/.meta/*/install.json") {
+                    open my $fh, '<:raw', $file or die "$file: $!\n";
+                    my ($name, $target, $path) =
+                        @{decode_json(do { local $/; <$fh> })}{qw(name target pathname)};
+                    $name = $target if defined($target) && $target =~ $module_name;
+                    my ($archive) = ($path // q{}) =~ m{\A[A-Z]/[A-Z]{2}/([A-Z0-9_-]+/[A-Za-z0-9][A-Za-z0-9._+~-]*)\z};
+                    die "Unusable cpanm receipt: $file\n" unless defined($name) && $name =~ $module_name
+                        && defined($archive) && ($installed{$name} // $archive) eq $archive;
+                    $installed{$name} = $archive;
+                }
+            }
+            my @modules = sort keys %installed;
+            die "No installed cpanm distributions found\n" unless @modules;
+
+            # A new home prevents cpanm from falling back to an old local index.
+            local $ENV{PERL_CPANM_HOME} = tempdir(CLEANUP => 1);
+            local $ENV{PERL_CPANM_OPT} = q{};
+            open my $info, '-|', 'cpanm', '--local-lib', "$ENV{PERL_CPANM_HOME}/local",
+                '--from', 'https://www.cpan.org/', '--info', @modules
+                or die "Cannot run cpanm: $!\n";
+            my @current = <$info>;
+            close $info or die "cpanm could not resolve every installed distribution\n";
+            chomp @current;
+            my @expected = @installed{@modules};
+            die "cpanm returned a changed or incomplete archive list\n"
+                unless join("\n", @current) eq join("\n", @expected);
+            say "cpanm confirmed ", scalar(@modules), " installed CPAN distributions";
+        CPAN
         }
         if [[ "$EXACT_HIT" == true && -s "$archive" ]]; then
           if podman load --input "$archive" \
@@ -102,7 +133,7 @@ runs:
               podman save --format docker-archive --output "$archive" "$deps"
               echo "cacheable=true" >> "$GITHUB_OUTPUT"
             else
-              echo "::notice::Downloaded CPAN index did not confirm the installed archives; not saving."
+              echo "::notice::cpanm did not confirm the installed archives; not saving."
             fi
           fi
         fi

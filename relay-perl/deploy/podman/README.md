@@ -141,14 +141,14 @@ GitHub CI can reuse the Core Perl dependency image seeded by the separate
 **Warm relay dependency cache** workflow on `main`. The cache key includes the
 pinned Fedora base, installed Perl and toolchain, the dependency build
 recipe and inputs, and the current UTC day. Before reusing an exact hit, CI
-checks Core's installed CPAN archives (including the transitive packages
-recorded by cpanm) against the current public CPAN index. A changed or missing
-archive, or a failed check, causes a fresh install using the normal dependency
-constraints. Perl and Fedora packages supplied by the base image are covered
-by the separate toolchain fingerprint, not the CPAN check.
+uses `cpanm --info` to check whether the CPAN mirror still resolves each
+previously installed distribution, including indirect dependencies, to the same
+archive. A changed or missing archive, or a failed lookup, causes a fresh
+install using the normal dependency constraints. Perl and Fedora packages
+supplied by the base image are covered by the separate toolchain fingerprint.
 
 Only trusted main CI can save the shared cache. It seeds a new daily key and
-only saves images whose installed archives match the index. The daily seed
+only saves images whose installed archives match the CPAN lookup. The daily seed
 may rebuild unchanged dependencies once a day. If a release lands after the
 seed, pull requests install fresh until the next trusted seed; they cannot
 write their packages into the shared cache.
