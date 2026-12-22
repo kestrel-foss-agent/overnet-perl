@@ -292,10 +292,24 @@ unlike $containerfile_text, qr{^FROM\s+\S+:latest(?:\@|\s)}mx,
   'Containerfile never uses a mutable latest base tag';
 unlike $containerfile_text, qr{^FROM\s+quay\.io/fedora/fedora-minimal\b}mx,
   'Containerfile does not use the Fedora Quay mirror for its base';
-my ($fedora_release) = $containerfile_text =~
-  qr{^FROM\s+registry\.fedoraproject\.org/fedora-minimal:(\d+)\@sha256:[0-9a-f]{64}\s+AS\s+builder$}mx;
-ok defined $fedora_release,
-  'Containerfile pins Fedora Minimal from Fedora registry by numeric release and digest';
+my @stages = split m{(?=^FROM[\t ]+)}mx, $containerfile_text;
+my ($toolchain_stage) = grep { /^FROM[^\n]+[\t ]AS[\t ]+relay-toolchain$/mx } @stages;
+my ($dependency_stage) = grep { /^FROM[^\n]+[\t ]AS[\t ]+relay-core-deps$/mx } @stages;
+my ($builder_stage) = grep { /^FROM[^\n]+[\t ]AS[\t ]+builder$/mx } @stages;
+my ($runtime_assembler) = grep { /^FROM[^\n]+[\t ]AS[\t ]+runtime-assembler$/mx } @stages;
+like $toolchain_stage // q{},
+  qr{^FROM\s+registry\.fedoraproject\.org/fedora-minimal:\d+\@sha256:[0-9a-f]{64}\s+AS\s+relay-toolchain$}mx,
+  'the toolchain comes from Fedora Minimal pinned by numeric release and digest';
+unlike $toolchain_stage // q{}, qr{^(?:COPY|ADD)\b}mx,
+  'the base toolchain does not copy application inputs';
+like $containerfile_text, qr{^ARG[\t ]+RELAY_TOOLCHAIN_BASE=relay-toolchain$}mx,
+  'the default dependency build uses the pinned toolchain stage';
+like $dependency_stage // q{}, qr{^FROM\s+\$\{RELAY_TOOLCHAIN_BASE\}\s+AS\s+relay-core-deps$}mx,
+  'the dependency stage follows the toolchain selector';
+like $containerfile_text, qr{^ARG[\t ]+RELAY_DEPS_BASE=relay-core-deps$}mx,
+  'the default source build uses dependencies from this build';
+like $builder_stage // q{}, qr{^FROM\s+\$\{RELAY_DEPS_BASE\}\s+AS\s+builder$}mx,
+  'the source build follows the dependency selector';
 unlike $containerfile_text, qr{^ARG\s+FEDORA_(?:VERSION|MINIMAL_IMAGE)\b}mx,
   'Containerfile does not duplicate the Fedora release in build arguments';
 like $containerfile_text,
@@ -305,23 +319,38 @@ like $containerfile_text, qr{--releasever="\$\{FEDORA_VERSION\}"}mx,
   'runtime package installation uses the derived Fedora release';
 like $containerfile_text, qr{^FROM\s+scratch$}mx,
   'Containerfile emits a scratch-based final runtime';
-like $containerfile_text, qr{COPY\s+core-perl\b}mx,
-  'builder copies the sibling core-perl checkout';
-like $containerfile_text, qr{COPY\s+relay-perl\b}mx,
-  'builder copies the relay-perl checkout';
-like $containerfile_text, qr{--installdeps\b}mx,
-  'Containerfile installs CPAN prerequisites';
-like $containerfile_text,
-  qr{cpanm\s+--installdeps\s+/build/core-perl}mx,
-  'builder tests the normal core dependency installation';
+my @dependency_copies = ($dependency_stage // q{}) =~ m{^COPY[\t ]+([^\n]+)$}gmx;
+is [sort @dependency_copies],
+  [
+    'core-perl/Makefile.PL /build/dependency-metadata/core-perl/Makefile.PL',
+    'core-perl/lib/Overnet.pm /build/dependency-metadata/core-perl/lib/Overnet.pm',
+    'core-perl/maint/install-net-nostr.sh /build/dependency-metadata/core-perl/maint/install-net-nostr.sh',
+  ],
+  'only Core dependency metadata, version source, and installer are copied into the dependency image';
+unlike $dependency_stage // q{}, qr{^ADD\b}mx,
+  'the dependency stage has no extra build context inputs';
+like $dependency_stage // q{},
+  qr{^RUN[\t ]+sh\s+/build/dependency-metadata/core-perl/maint/install-net-nostr[.]sh
+     \s+\x{5c}\s+&&\s+cpanm\s+--installdeps\s+/build/dependency-metadata/core-perl\b}mx,
+  'the dependency image uses the normal tested CPAN installers before either full checkout is copied';
+like $builder_stage // q{},
+  qr{^COPY[\t ]+core-perl[\t ]+core-perl\s+COPY[\t ]+relay-perl[\t ]+relay-perl\s+RUN\b}mx,
+  'both full checkouts are copied after the dependency stage and before the build';
+for my $component (qw(core-perl relay-perl)) {
+  like $builder_stage // q{},
+    qr{\bcd\s+/build/\Q$component\E\s+\x{5c}\s+
+       &&\s+perl\s+Makefile[.]PL\s+\x{5c}\s+
+       &&\s+make\s+test\s+\x{5c}\s+&&\s+make\s+pure_install\b}mx,
+    "$component is tested from the current checkout before installation";
+}
 like $containerfile_text,
   qr{cpanm\s+--notest\s+--local-lib-contained\s+/runtime-local}mx,
   'tested dependencies are reinstalled into an isolated runtime tree';
 like $containerfile_text,
   qr{cpanm\s+--notest\s+--local-lib-contained\s+/audit-local\s+CPAN::Audit\s+CPANSA::DB}mx,
   'builder installs cpan-audit and its current advisory database outside the runtime';
-like $containerfile_text,
-  qr{cpan-audit.*--fresh.*--no-corelist.*--exclude-file.*cpan-audit-exclusions\.txt.*installed\s+/runtime-root/opt/overnet/perl5}msx,
+like $runtime_assembler // q{},
+  qr{cpan-audit.*--fresh.*--no-corelist.*--exclude-file.*cpan-audit-exclusions\.txt.*installed\s+/runtime-root/opt/overnet/perl5\s+\x{5c}\s+&&\s+install\b}msx,
   'build gates the final CPAN tree with a fresh advisory database';
 unlike $containerfile_text, qr{cpan-audit[^\n]*--exit-zero}mx,
   'cpan-audit findings cannot be converted to success';
@@ -382,11 +411,8 @@ like $containerfile_text, qr{--setopt=install_weak_deps=False}mx,
   'runtime package closure excludes weak dependencies';
 like $containerfile_text, qr{--no-docs}mx,
   'runtime package closure excludes packaged documentation';
-like $containerfile_text, qr{^FROM\s+builder\s+AS\s+runtime-assembler$}mx,
-  'runtime assembly is isolated from the tested builder stage';
-like $containerfile_text,
-  qr{COPY\s+--from=runtime-assembler\s+/runtime-root/\s+/}mx,
-  'final image receives only the assembled runtime root';
+like $runtime_assembler // q{}, qr{^FROM\s+builder\s+AS\s+runtime-assembler$}mx,
+  'the runtime assembler derives from the builder that ran the source tests';
 like $containerfile_text,
   qr{cp\s+-a\s+/runtime-local/\.\s+/runtime-root/opt/overnet/perl5/}mx,
   'final runtime receives the isolated CPAN and Overnet library tree';
@@ -410,6 +436,8 @@ like $containerfile_text, qr{^EXPOSE\s+7447\s+7448$}mx,
 
 my ($final_stage) = $containerfile_text =~ /(^FROM\s+scratch\b.*)\z/msx;
 ok defined $final_stage, 'final scratch stage is identifiable';
+like $final_stage // q{}, qr{^COPY\s+--from=runtime-assembler\s+/runtime-root/\s+/$}mx,
+  'the final scratch stage receives the assembled runtime root';
 unlike $final_stage, qr{\b(?:dnf5|microdnf|gcc|make|cpanm)\b}mx,
   'final stage does not install or invoke build and package tools';
 unlike $final_stage, qr{^VOLUME\b}mx,

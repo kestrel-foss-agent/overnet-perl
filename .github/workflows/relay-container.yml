@@ -7,6 +7,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/relay-container.yml'
+      - '.github/actions/relay-pr-build/**'
+      - '.containerignore'
+      - '.dockerignore'
       - '.github/dependabot.yml'
       - 'core-perl/**'
       - 'relay-perl/**'
@@ -14,6 +17,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/relay-container.yml'
+      - '.github/actions/relay-pr-build/**'
+      - '.containerignore'
+      - '.dockerignore'
       - '.github/dependabot.yml'
       - 'core-perl/**'
       - 'relay-perl/**'
@@ -29,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: Build and smoke-test the relay image
+    cache-mode: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -44,9 +51,18 @@ jobs:
       - name: Podman version
         run: podman version
 
-      - name: Build the relay image
+      # A separate read-only-token main workflow seeds this cache. PR jobs
+      # can read it but cannot write to it. Quay jobs do not read or write it.
+      - name: Build the relay image with the PR dependency cache
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/relay-pr-build
+        with:
+          mode: read
+
+      - name: Build the relay image fresh
+        if: github.event_name != 'pull_request'
         run: |
-          podman build \
+          podman build --no-cache \
             --file relay-perl/deploy/podman/Containerfile \
             --tag overnet-relay:ci \
             "$GITHUB_WORKSPACE"
@@ -91,6 +107,8 @@ jobs:
           retention-days: 14
 
   publish:
+    # Never load/save the PR cache or pass its dependency image override.
+    cache-mode: none
     if: >-
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main'
@@ -155,7 +173,7 @@ jobs:
         if: steps.commit-image.outputs.exists != 'true'
         run: |
           build_date="$(date --utc +'%Y-%m-%dT%H:%M:%SZ')"
-          podman build \
+          podman build --no-cache \
             --build-arg BUILD_DATE="$build_date" \
             --build-arg VERSION="sha-${GITHUB_SHA}" \
             --build-arg VCS_REF="$GITHUB_SHA" \
