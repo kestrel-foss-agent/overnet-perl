@@ -122,4 +122,5 @@ jobs:
         working-directory: relay-perl
         env:
           OVERNET_COVERAGE: '1'
+          HARNESS_OPTIONS: 'j2'
         run: prove -l -v xt/author/devel-cover.t
