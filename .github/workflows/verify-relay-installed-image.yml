@@ -1,0 +1,41 @@
+name: Verify fresh relay installation
+on:
+  push:
+    branches: [verify/relay-installed-image-20261222]
+permissions:
+  contents: read
+jobs:
+  release-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 75c4c519b5a53e45f89f5fdedd6cce176ad6ef03
+          persist-credentials: false
+      - name: Build the release recipe fresh without publishing
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = "75c4c519b5a53e45f89f5fdedd6cce176ad6ef03"
+          podman build --no-cache \
+            --build-arg BUILD_DATE="$(date --utc +'%Y-%m-%dT%H:%M:%SZ')" \
+            --build-arg VERSION="sha-75c4c519b5a53e45f89f5fdedd6cce176ad6ef03" \
+            --build-arg VCS_REF="75c4c519b5a53e45f89f5fdedd6cce176ad6ef03" \
+            --file relay-perl/deploy/podman/Containerfile --tag overnet-relay:ci .
+      - name: Check module origins in the final image
+        run: |
+          podman run --rm --entrypoint /usr/bin/perl overnet-relay:ci \
+            -MOvernet -MOvernet::Relay -e '
+              for my $key (qw(Overnet.pm Overnet/Relay.pm)) {
+                my $path = $INC{$key};
+                print "$key installed at $path\n";
+                die "unexpected install path" unless index($path, "/opt/overnet/perl5/lib/perl5/") == 0;
+              }
+              for my $source (qw(/build/core-perl /build/relay-perl /opt/overnet/core-perl /opt/overnet/relay-perl)) {
+                die "unexpected checkout: $source" if -e $source;
+              }
+            '
+      - name: Smoke test both release roles without source trees
+        run: |
+          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci
+          relay-perl/deploy/podman/smoke-test.sh overnet-relay:ci relay-perl/deploy/podman/overnet-authority-relay.container
