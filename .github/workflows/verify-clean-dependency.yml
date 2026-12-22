@@ -1,0 +1,19 @@
+name: Diagnose clean Relay build dependency
+on:
+  push:
+    branches: [verify/relay-dep-install-20261222]
+permissions:
+  contents: read
+jobs:
+  dependency-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 75c4c519b5a53e45f89f5fdedd6cce176ad6ef03
+          persist-credentials: false
+      - name: Test the CPAN dependency with the release toolchain
+        run: |
+          podman build --target relay-toolchain --file relay-perl/deploy/podman/Containerfile --tag localhost/relay-toolchain:verify .
+          podman run --rm localhost/relay-toolchain:verify sh -ec 'perl -V; cpanm --verbose autovivification'
