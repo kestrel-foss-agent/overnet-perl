@@ -444,7 +444,7 @@ subtest 'Firefox registration binds the installed host and quotes launcher argum
   make_path($bin);
   _write($manifest, $json->encode({browser_specific_settings => {gecko => {id => 'test-extension@overnet'}}}));
   my $register = File::Spec->catfile($bin, 'overnet-auth-register-firefox.pl');
-  copy File::Spec->catfile($root, 'bin', 'overnet-auth-register-firefox.pl'), $register or die "copy registrar: $!";
+  copy(File::Spec->catfile($root, 'bin', 'overnet-auth-register-firefox.pl'), $register) or die "copy registrar: $!";
   my $installed_host = File::Spec->catfile($bin, 'overnet-auth-native.pl');
   _write($installed_host, "#!$^X\n" . 'use JSON (); print JSON->new->utf8->encode(\@ARGV);' . "\n");
   chmod 0700, $installed_host or die "chmod: $!";
