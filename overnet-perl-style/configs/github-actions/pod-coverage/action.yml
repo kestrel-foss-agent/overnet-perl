@@ -1,0 +1,13 @@
+name: Check existing POD coverage
+description: Run the shared legacy POD coverage test with the caller's preinstalled module dependencies
+inputs:
+  working-directory:
+    description: Caller distribution directory, relative to the workspace
+    default: .
+runs:
+  using: composite
+  steps:
+    - name: Run the Perl Style POD coverage template
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: prove -l -v "$GITHUB_ACTION_PATH/../../test-templates/xt/author/pod-coverage.t"

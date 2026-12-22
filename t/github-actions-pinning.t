@@ -16,6 +16,9 @@ subtest 'policy semantics' => sub {
     [ "uses: actions/checkout\@$sha", undef, 'full action commit SHA' ],
     [ "uses: owner/repository/path/to/action\@$sha", undef, 'action subdirectory at a full SHA' ],
     [ "uses: owner/repository/.github/workflows/test.yml\@$sha", undef, 'reusable workflow at a full SHA' ],
+    [ 'uses: overnet-project/spec/.github/workflows/markdown-lint.yml@main', undef, 'central Markdown policy' ],
+    [ 'uses: other/spec/.github/workflows/markdown-lint.yml@main', qr/not\s+pinned/mx, 'similarly named third-party workflow' ],
+    [ 'uses: overnet-project/spec/.github/workflows/other.yml@main', qr/not\s+pinned/mx, 'unlisted first-party workflow' ],
     [ 'uses: ./path/to/action', undef, 'repository-local action' ],
     [ "uses: docker://ghcr.io/example/action\@sha256:$digest", undef, 'digest-pinned Docker action' ],
     [ 'uses: actions/checkout@v4', qr/not\s+pinned/mx, 'mutable major version' ],
@@ -66,7 +69,7 @@ for my $workflow (@workflows) {
     my $violation = _uses_violation($line);
     my $relative = File::Spec->abs2rel($workflow, $root);
     ok !defined $violation,
-      "$relative:$line_number pins its external action to an immutable digest"
+      "$relative:$line_number uses an allowed workflow or pinned action"
       or diag $violation;
   }
 
@@ -110,6 +113,8 @@ sub _uses_violation {
   if ($reference =~ /\A(["'])(.*)\1\z/mx) {
     $reference = $2;
   }
+
+  return if $reference eq 'overnet-project/spec/.github/workflows/markdown-lint.yml@main';
 
   if ($reference =~ m{\A[.]/}mx) {
     my @segments = split m{/}mx, substr($reference, 2);

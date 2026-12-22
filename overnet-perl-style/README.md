@@ -30,6 +30,17 @@ Install the shared local pre-commit hook:
 ./tools/install-git-hooks /path/to/perl-repo /path/to/another-perl-repo
 ```
 
+## Shared CI checks
+
+Perl Style owns the [shared workflow](../.github/workflows/perl-author-style.yml)
+for Perl Critic and POD syntax. Repos call it on `main`, so their next fresh CI
+run picks up changes automatically. Updating it doesn't trigger CI in other repos.
+
+Repos that already check POD coverage can use the
+[shared coverage action](configs/github-actions/pod-coverage/action.yml).
+Dependencies, local exceptions, API lists, and example expectations stay in each repo.
+This rollout doesn't enable any new coverage checks or runnable examples.
+
 ## Optional POD example checks
 
 [Write a developer-facing POD page](docs/pod-schema.md) and check its marked

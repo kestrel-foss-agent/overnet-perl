@@ -1,0 +1,78 @@
+name: Shared Perl author style
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: Top-level Perl distribution directory, or . for the caller checkout root
+        type: string
+        default: .
+      caller-module-exclusions:
+        description: Keep the caller’s existing ProhibitEvilModules list; all other settings are shared
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  author-style:
+    name: Perl ${{ matrix.perl }} Critic and POD syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        perl: ['5.40', 'latest']
+    steps:
+      - name: Check out the caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caller
+          persist-credentials: false
+      - name: Check out Perl Style at the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: style
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: ${{ matrix.perl }}
+      - name: Install Perl Style and its custom policies
+        run: |
+          cpanm --notest --local-lib-contained "$RUNNER_TEMP/style-perl" "$GITHUB_WORKSPACE/style/overnet-perl-style"
+          echo "$RUNNER_TEMP/style-perl/bin" >> "$GITHUB_PATH"
+          echo "PERL5LIB=$RUNNER_TEMP/style-perl/lib/perl5" >> "$GITHUB_ENV"
+      - name: Select component and shared configuration
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          echo "Caller: $(git -C caller rev-parse HEAD)"
+          echo "Perl Style: $(git -C style rev-parse HEAD)"
+          [[ $COMPONENT == . || $COMPONENT =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]
+          test ! -L "caller/$COMPONENT"
+          test -d "caller/$COMPONENT/lib"
+          echo "DIST=caller/$COMPONENT" >> "$GITHUB_ENV"
+          configs="$GITHUB_WORKSPACE/style/overnet-perl-style/configs"
+          echo "CRITIC_PROFILE=$configs/perlcriticrc-overnet" >> "$GITHUB_ENV"
+          # RequireTidyCode finds .perltidyrc in the working directory, outside both checkouts.
+          ln -s "$configs/perltidyrc-overnet" .perltidyrc
+      - name: Keep the caller's banned-module list
+        if: inputs.caller-module-exclusions
+        run: |
+          test ! -L "$DIST/.perlcriticrc"
+          perl -MConfig::Tiny -e '
+            my ($shared, $caller) = map { Config::Tiny->read($_) or die Config::Tiny->errstr } @ARGV;
+            my $policy = "Perl::Critic::Policy::Modules::ProhibitEvilModules";
+            defined $shared->{$policy}{modules} && defined $caller->{$policy}{modules}
+              or die "Missing shared or caller banned-module list\n";
+            $shared->{$policy}{modules} = $caller->{$policy}{modules};
+            print $shared->write_string;
+          ' "$CRITIC_PROFILE" "$DIST/.perlcriticrc" > "$RUNNER_TEMP/perlcriticrc"
+          echo "CRITIC_PROFILE=$RUNNER_TEMP/perlcriticrc" >> "$GITHUB_ENV"
+      - name: Run Perl Critic
+        run: perlcritic --profile "$CRITIC_PROFILE" --severity 1 --only "$DIST/lib"
+      - name: Check POD syntax
+        run: perl -MTest::Pod -e 'all_pod_files_ok(@ARGV)' "$DIST/lib"
