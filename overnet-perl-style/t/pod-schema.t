@@ -178,10 +178,16 @@ check_case 'ordinary indented blocks are never executed', sub {
   ${$_[0]} =~ s/    my \$label = [^\n]+/    die "not a runnable example";/;
   ${$_[0]} =~ s/=cut/=head3 Example: not runnable\n\n    die "do not run this either";\n\n=cut/;
 }, undef;
-check_case 'landing page requires no invented methods or synopsis', sub {
-  ${$_[0]} =~ s/=head1 SYNOPSIS.*?(?==head1 DESCRIPTION)//s;
-  ${$_[0]} =~ s/=head1 SUBROUTINES\/METHODS.*?(?==cut)/=head1 WHERE TO START\n\nRead the notice tutorial.\n\n/s;
-  $_[1]{profile} = 'landing';
-  delete @{$_[1]}{qw(methods examples)};
-}, undef;
+check_case 'API page prohibits a VERSION section', sub {
+  ${$_[0]} =~ s/=cut/=head1 VERSION\n\nVersion 0.001.\n\n=cut/;
+}, qr/API pages must not declare VERSION/;
+for my $version ('', "=head1 VERSION\n\nVersion 0.001.\n\n") {
+  my $description = length($version) ? 'with VERSION' : 'without VERSION';
+  check_case "landing page $description requires no invented methods or synopsis", sub {
+    ${$_[0]} =~ s/=head1 SYNOPSIS.*?(?==head1 DESCRIPTION)//s;
+    ${$_[0]} =~ s/=head1 SUBROUTINES\/METHODS.*?(?==cut)/=head1 WHERE TO START\n\nRead the notice tutorial.\n\n$version/s;
+    $_[1]{profile} = 'landing';
+    delete @{$_[1]}{qw(methods examples)};
+  }, undef;
+}
 done_testing;
