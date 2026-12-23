@@ -118,9 +118,10 @@ Overnet::Core::Process - Run a synchronous external command
 
 =head1 DESCRIPTION
 
-Runs a one-shot child process without interpreting the argument list as
-shell code. Captured bytes stay in memory. The runner does not log commands,
-arguments, output or environment variables.
+A thin wrapper around L<IPC::Run> that provides a common Overnet API
+for synchronous external commands. It runs an argument list without
+shell interpretation. Captured bytes stay in memory, and the runner
+does not log commands, arguments, output or environment variables.
 
 =head1 SUBROUTINES/METHODS
 
