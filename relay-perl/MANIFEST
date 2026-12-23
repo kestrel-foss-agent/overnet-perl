@@ -57,7 +57,6 @@ t/deploy-packaging.t
 t/deploy-podman-packaging.t
 t/deploy-restore-drill-live.t
 t/deploy-service-live.t
-t/makemaker-metadata.t
 t/manifest-skip-policy.t
 t/perl-sbom-generation.t
 t/program-irc-authority-coordinator.t

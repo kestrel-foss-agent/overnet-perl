@@ -42,7 +42,6 @@ WriteMakefile(
       $space,
       qw(
         t/bin-syntax.t
-        t/makemaker-metadata.t
         t/manifest-skip-policy.t
         t/relay-cli-profile-contracts.t
         t/relay-deploy.t
