@@ -18,7 +18,6 @@ t/40-spec-conformance.t
 t/50-profile-contracts.t
 t/component-boundaries.t
 t/input-validation.t
-t/makemaker-metadata.t
 t/manifest-skip-policy.t
 t/shared-perl-layout.t
 t/60-identity-audit.t
