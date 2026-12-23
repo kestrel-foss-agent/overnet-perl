@@ -13,10 +13,9 @@ my $fixture_pubkey = '4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b70407
 subtest 'base backend requires implementation methods' => sub {
   my $backend = Overnet::Auth::Backend->new;
 
-  my $error = eval { $backend->backend_type; 1 } ? undef : $@;
-  like $error, qr/backend_type\ must\ be\ implemented/mx, 'backend_type is abstract';
+  ok !$backend->can('backend_type'), 'base class does not require a backend type method';
 
-  $error = eval { $backend->load_signing_key; 1 } ? undef : $@;
+  my $error = eval { $backend->load_signing_key; 1 } ? undef : $@;
   like $error, qr/load_signing_key\ must\ be\ implemented/mx, 'load_signing_key is abstract';
 };
 

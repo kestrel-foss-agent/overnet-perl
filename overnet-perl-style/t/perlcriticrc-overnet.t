@@ -9,9 +9,11 @@ open my $handle, '<', $profile
   or die "Cannot open $profile: $!";
 
 my @severity_lines;
+my @lib_sections;
 my %configured_policy;
 while ( my $line = <$handle> ) {
     push @severity_lines, $line if $line =~ /\Aseverity\s*=/xm;
+    @lib_sections = split /\s*\|\s*/mx, $1 if $line =~ /\Alib_sections\s*=\s*(.+)/mx;
 
     if ( $line =~ /\A\[Perl::Critic::Policy::(.+)\]\s*\z/xm ) {
         $configured_policy{$1} = 1;
@@ -19,6 +21,9 @@ while ( my $line = <$handle> ) {
 }
 
 ok @severity_lines, 'perlcritic profile has severity entries';
+ok @lib_sections, 'library POD sections are explicitly configured';
+ok !grep({ $_ eq 'VERSION' } @lib_sections), 'library POD VERSION is not required';
+ok grep({ $_ eq 'SYNOPSIS' } @lib_sections), 'library POD SYNOPSIS remains required';
 
 for my $line (@severity_lines) {
     like $line, qr/\Aseverity\s*=\s*5\s*\z/xm, 'perlcritic severity is 5';

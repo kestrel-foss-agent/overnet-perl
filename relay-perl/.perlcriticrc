@@ -131,6 +131,7 @@ severity   = 5
 
 [Perl::Critic::Policy::Documentation::RequirePodSections]
 severity   = 5
+lib_sections = NAME | SYNOPSIS | DESCRIPTION | SUBROUTINES/METHODS | DIAGNOSTICS | CONFIGURATION AND ENVIRONMENT | DEPENDENCIES | INCOMPATIBILITIES | BUGS AND LIMITATIONS | AUTHOR | LICENSE AND COPYRIGHT
 
 [Perl::Critic::Policy::ErrorHandling::RequireCarping]
 severity   = 5

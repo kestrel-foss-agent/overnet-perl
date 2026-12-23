@@ -8,11 +8,6 @@ our $VERSION = '0.001';
 
 no Moo;
 
-sub backend_type {
-  my ($self) = @_;
-  croak "backend_type must be implemented by " . ref($self) . "\n";
-}
-
 sub load_signing_key {
   my ($self) = @_;
   croak "load_signing_key must be implemented by " . ref($self) . "\n";
@@ -22,33 +17,73 @@ sub load_signing_key {
 
 =head1 NAME
 
-Overnet::Auth::Backend - Overnet Perl module
-
-=head1 VERSION
-
-Version 0.001.
+Overnet::Auth::Backend - Abstract authentication backend
 
 =head1 SYNOPSIS
 
-  use Overnet::Auth::Backend;
+  package My::Auth::Backend;
+  use Moo;
+  extends 'Overnet::Auth::Backend';
+
+  # Implement load_signing_key in the subclass.
 
 =head1 DESCRIPTION
 
-This module is part of the Overnet Perl implementation.
+Abstract base class for authentication backends. A backend supplies
+a signing key for an identity.
 
 =head1 SUBROUTINES/METHODS
 
 =head2 new
 
-Public API entry point.
+Construct a backend object without loading a key. Concrete subclasses
+inherit this constructor.
 
-=head2 backend_type
+=head3 Arguments
 
-Public API entry point.
+None
+
+=head3 Returns
+
+A backend instance. A base-class instance cannot load signing keys.
+
+=head3 Failures
+
+The base constructor defines no backend-specific failure conditions.
+Subclasses may validate their own constructor arguments.
 
 =head2 load_signing_key
 
-Public API entry point.
+Load the signing key for an identity. Concrete subclasses must
+implement this method.
+
+=head3 Arguments
+
+The caller supplies named arguments:
+
+=over 4
+
+=item C<identity> (required)
+
+Hash reference describing the selected identity.
+
+=item C<backend_config> (optional)
+
+Hash reference containing backend-specific configuration for the identity.
+A concrete backend may require particular entries.
+
+=back
+
+=head3 Returns
+
+In list context, an C<Overnet::Core::Nostr::Key> object and C<undef>
+on success. On failure, C<undef> and an error hash reference with
+C<code> and C<message> entries.
+
+=head3 Failures
+
+The base implementation throws an exception. An implementation that
+cannot load the key returns an error with code C<auth.backend_unavailable>.
 
 =head1 DIAGNOSTICS
 
