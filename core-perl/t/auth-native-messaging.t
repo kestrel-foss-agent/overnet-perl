@@ -435,25 +435,19 @@ subtest 'failed startup returns an error and releases the startup lock for retry
   ok time() - $started < 9, 'stalled startup times out';
 };
 
-subtest 'development registration reads the extension ID and quotes launcher arguments' => sub {
-  plan skip_all => 'Linux development installer' if $^O ne 'linux';
-  my $workspace = File::Spec->catdir($dir,       q{workspace with 'quotes' and $(false)});
-  my $manifests = File::Spec->catdir($workspace, 'repos', 'overnet-client', 'manifests');
-  my $install   = File::Spec->catdir($workspace, 'native hosts');
-  my $bin       = File::Spec->catdir($workspace, 'tools');
-  make_path($manifests, $bin, File::Spec->catdir($workspace, '.plx'));
-  _write(
-    File::Spec->catfile($manifests, 'firefox.json'),
-    $json->encode(
-      {
-        browser_specific_settings => {gecko => {id => 'test-extension@overnet'}},
-      }
-    )
-  );
-  my $fake_plx = File::Spec->catfile($bin, 'plx');
-  _write($fake_plx, "#!$^X\n" . 'use JSON (); print JSON->new->utf8->encode(\@ARGV);' . "\n");
-  chmod 0700, $fake_plx or die "chmod: $!";
-  local $ENV{PATH} = $bin . q{:} . $ENV{PATH};
+subtest 'Firefox registration binds the installed host and quotes launcher arguments' => sub {
+  plan skip_all => 'Linux Firefox installer' if $^O ne 'linux';
+  my $workspace = File::Spec->catdir($dir, q{install with 'quotes' and $(false)});
+  my $manifest = File::Spec->catfile($workspace, 'extension.json');
+  my $install  = File::Spec->catdir($workspace, 'native hosts');
+  my $bin      = File::Spec->catdir($workspace, 'bin');
+  make_path($bin);
+  _write($manifest, $json->encode({browser_specific_settings => {gecko => {id => 'test-extension@overnet'}}}));
+  my $register = File::Spec->catfile($bin, 'overnet-auth-register-firefox.pl');
+  copy(File::Spec->catfile($root, 'bin', 'overnet-auth-register-firefox.pl'), $register) or die "copy registrar: $!";
+  my $installed_host = File::Spec->catfile($bin, 'overnet-auth-native.pl');
+  _write($installed_host, "#!$^X\n" . 'use JSON (); print JSON->new->utf8->encode(\@ARGV);' . "\n");
+  chmod 0700, $installed_host or die "chmod: $!";
   my $sock = File::Spec->catfile($workspace, q{agent's $(false).sock});
   my $conf = File::Spec->catfile($workspace, q{agent's $(false).json});
   _write($conf, $json->encode({daemon => {endpoint => $sock}}));
@@ -462,8 +456,7 @@ subtest 'development registration reads the extension ID and quotes launcher arg
     [
       $^X,
       '-I' . File::Spec->catdir($root, 'lib'),
-      File::Spec->catfile($root, 'deploy', 'native-messaging', 'install-firefox.pl'),
-      '--workspace', $workspace, '--config-file', $conf, '--manifest-dir', $install,
+      $register, '--extension-manifest', $manifest, '--config-file', $conf, '--manifest-dir', $install,
     ]
   );
   is $exit, 0,   'registration succeeds';
@@ -473,11 +466,12 @@ subtest 'development registration reads the extension ID and quotes launcher arg
   close $input or die "close: $!";
   is $registration->{allowed_extensions}, ['test-extension@overnet'], 'only the configured extension is allowed';
   is $registration->{name},               'org.overnet.auth',         'shared native host name';
+  local $ENV{PATH} = '/nonexistent';
   ($out, $err, $exit) = _run(q{}, [$registration->{path}, 'browser-manifest', 'browser-id']);
   is $exit, 0, 'generated launcher executes';
   is $json->decode($out),
-    ['--base', $workspace, $host, '--auth-sock', $sock, '--config-file', $conf, 'browser-manifest', 'browser-id'],
-    'paths and browser metadata reach plx verbatim';
+    ['--auth-sock', $sock, '--config-file', $conf, 'browser-manifest', 'browser-id'],
+    'paths and browser metadata reach the registered host verbatim';
 };
 
 kill 'TERM', $daemon;

@@ -246,17 +246,18 @@ It keeps
 the existing Overnet request/response envelopes and translates the browser's
 native-endian 32-bit framing into the auth client's socket protocol.
 
-From the top-level development workspace, register it for Firefox on Linux:
+After installing Overnet-Core, register the connector for Firefox on Linux.
+Use the manifest of the Firefox extension you intend to authorize:
 
 ```sh
-plx repos/overnet-perl/core-perl/deploy/native-messaging/install-firefox.pl \
-  --config-file /path/to/auth-agent.json
+overnet-auth-register-firefox.pl --config-file /path/to/auth-agent.json \
+  --extension-manifest /path/to/firefox.json
 ```
 
-The installer reads the configured agent's `daemon.endpoint` and the extension
-ID from the local `overnet-client` checkout and writes a per-user native host
-manifest and launcher under `~/.mozilla/native-messaging-hosts/`. The launcher
-uses the workspace's `plx` configuration and existing Perl installation. The
+Registration writes a launcher and native host manifest under
+`~/.mozilla/native-messaging-hosts/`. The launcher uses the installed Perl and
+native host. Core and its dependencies must be available to that Perl without
+your interactive shell environment. Only the supplied extension ID is allowed. The
 connector reads the socket path from your existing configuration and starts the
 agent when needed. Concurrent checks
 share a startup lock. The agent keeps running after the browser closes; diagnostics
