@@ -25,7 +25,9 @@ WriteMakefile(
     'AnyEvent'             => 0,
     'Cpanel::JSON::XS'     => '4.43',
     'CryptX'               => 0,
+    'File::pushd'          => 0,
     'IO::Socket::SSL'      => 0,
+    'IPC::Run'             => 0,
     'JSON'                 => 0,
     'JSON::Schema::Modern' => 0,
     'Moo'                  => 0,
@@ -57,6 +59,7 @@ WriteMakefile(
         t/authority-delegation.t
         t/authority-hosted-channel.t
         t/core-nostr.t
+        t/core-process.t
         t/makemaker-metadata.t
         t/manifest-skip-policy.t
         t/naming.t
