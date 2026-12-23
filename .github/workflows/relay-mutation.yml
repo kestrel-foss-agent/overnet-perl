@@ -40,7 +40,7 @@ jobs:
     name: Devel::Mutator gate
     timeout-minutes: 120
     env:
-      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/irc-server/lib
+      PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/irc-server/lib:${{ github.workspace }}/adapter-irc-perl/lib
       PERL_LOCAL_LIB_ROOT: /home/runner/perl5
       PERL_MB_OPT: --install_base /home/runner/perl5
       PERL_MM_OPT: INSTALL_BASE=/home/runner/perl5

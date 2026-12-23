@@ -5,10 +5,8 @@ use File::Basename qw(dirname);
 use File::Copy     qw(copy);
 use File::Path     qw(make_path);
 use File::Temp     qw(tempfile);
-use FindBin;
 use Getopt::Long   qw(GetOptions);
 use IO::Handle    ();
-use lib grep { -d $_ } ("$FindBin::Bin/../lib", "$FindBin::Bin/../../core-perl/lib",);
 
 use Overnet::Relay::Store::File;
 

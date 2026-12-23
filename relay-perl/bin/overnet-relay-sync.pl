@@ -2,10 +2,8 @@
 use strictures 2;
 
 use English qw(-no_match_vars);
-use FindBin;
 use Getopt::Long qw(GetOptions);
 use JSON         ();
-use lib grep { -d $_ } ("$FindBin::Bin/../lib", "$FindBin::Bin/../../core-perl/lib",);
 
 use Overnet::Relay::Sync;
 use Overnet::Relay::Sync::Config;
