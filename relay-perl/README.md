@@ -5,7 +5,7 @@ Perl reference implementation workspace for the Overnet relay, relay sync, deplo
 GitHub: <https://github.com/overnet-project/overnet-perl/tree/main/relay-perl>
 
 This distribution depends on [core-perl](https://github.com/overnet-project/overnet-perl/tree/main/core-perl) for shared core, authority, and program runtime modules.
-Install Core and Relay for the Perl interpreter that runs the commands.
+Install the Overnet-Core and Overnet-Relay Perl distributions for the Perl interpreter that runs the commands.
 The systemd examples expect the installed commands on the service executable search path.
 
 ## Scope
