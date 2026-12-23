@@ -27,6 +27,7 @@ lib/Overnet/Core/Nostr/Event.pm
 lib/Overnet/Core/Nostr/Key.pm
 lib/Overnet/Core/ProfileContract.pm
 lib/Overnet/Core/PrivateMessaging.pm
+lib/Overnet/Core/Process.pm
 lib/Overnet/Core/Provenance.pm
 lib/Overnet/Core/Validator.pm
 lib/Overnet/Program/AdapterFactory.pm
@@ -76,6 +77,7 @@ t/authority-delegation.t
 t/authority-hosted-channel.t
 t/command-bus.t
 t/core-nostr.t
+t/core-process.t
 t/fixtures/invalid-adapted-external-identity-not-string.json
 t/fixtures/invalid-adapted-limitations-item-not-string.json
 t/fixtures/invalid-adapted-missing-identity-and-scope.json

@@ -57,6 +57,7 @@ WriteMakefile(
         t/authority-delegation.t
         t/authority-hosted-channel.t
         t/core-nostr.t
+        t/core-process.t
         t/makemaker-metadata.t
         t/manifest-skip-policy.t
         t/naming.t

@@ -7,6 +7,7 @@ extends 'Overnet::Auth::Backend';
 
 use English qw(-no_match_vars);
 use Overnet::Core::Nostr;
+use Overnet::Core::Process;
 
 our $VERSION = '0.001';
 
@@ -78,18 +79,17 @@ sub load_signing_key {
 
 sub _default_command_runner {
   my (@cmd) = @_;
-
-  my $pid = open my $fh, q{-|}, @cmd;
-  if (!(defined $pid)) {
-    return (undef, "unable to execute @cmd: $OS_ERROR");
+  my $result = Overnet::Core::Process->run(argv => \@cmd);
+  if (defined $result->{error}) {
+    return (undef, "unable to execute $cmd[0]: $result->{error}");
   }
-
-  my $stdout = do { local $INPUT_RECORD_SEPARATOR = undef; <$fh> };
-  if (!close $fh) {
-    return (undef, "@cmd exited with status " . ($CHILD_ERROR >> 8));
+  if ($result->{signal}) {
+    return (undef, "$cmd[0] terminated by signal $result->{signal}");
   }
-
-  return ($stdout, undef);
+  if ($result->{exit_code} != 0) {
+    return (undef, "$cmd[0] exited with status $result->{exit_code}");
+  }
+  return ($result->{stdout}, undef);
 }
 
 1;
