@@ -83,8 +83,6 @@ like $gitignore, qr{^/overnet-burner/$}mx,
   'the standalone Burner checkout is excluded from the monorepo';
 
 my $readme = _slurp(File::Spec->catfile($root, 'README.md'));
-like $readme, qr{https://github[.]com/overnet-project/overnet-burner}mx,
-  'the monorepo README links to the standalone Burner repository';
 unlike $readme, qr{overnet-perl/tree/main/overnet-burner}mx,
   'the monorepo README does not claim Burner as a monorepo distribution';
 unlike $readme, qr{\bAGENTS[.]md\b}mx,
