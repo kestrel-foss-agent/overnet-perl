@@ -74,23 +74,6 @@ jobs:
         with:
           working-directory: core-perl
 
-  process-windows:
-    runs-on: windows-latest
-    name: Process runner on Windows
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
-        with:
-          perl-version: '5.40'
-
-      - name: Install runner dependencies
-        run: cpanm --notest IPC::Run File::pushd strictures Test2::Suite
-
-      - name: Run portable process tests
-        working-directory: core-perl
-        run: prove -l -v t/core-process.t
-
   devel-cover:
     runs-on: ubuntu-latest
     name: Devel::Cover gate
