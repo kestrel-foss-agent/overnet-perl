@@ -16,6 +16,8 @@ subroutine or method, and its name cannot start with `_`.
 **Landing page:** start with `NAME` and `DESCRIPTION`. Point readers to
 what they should read next. No methods or runnable examples.
 
+A `VERSION` section is optional on landing pages and prohibited on API pages.
+
 ## Mark a runnable example
 
 Examples are optional. Under a method, give the example a readable heading.

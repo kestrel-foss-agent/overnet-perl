@@ -130,6 +130,8 @@ sub validate_structure ($file, $shape, $nodes) {
       $heading = '';
     }
     if ($kind eq 'head1') {
+      die "$where: API pages must not declare VERSION\n"
+        if $shape eq 'api' && $name eq 'VERSION';
       !$section_seen{$name}++ or die "$where: duplicate section $name\n";
       push @sections, $name;
       $section = $name;
