@@ -15,40 +15,40 @@ no Moo;
 sub backend_type { return 'direct_secret'; }
 
 sub load_signing_key {
-  my ($self, %args) = @_;
-  my $identity = $args{identity}       || {};
-  my $config   = $args{backend_config} || {};
+    my ($self, %args) = @_;
+    my $identity = $args{identity}       || {};
+    my $config   = $args{backend_config} || {};
 
-  my $secret = $config->{secret};
-  if (!(defined $secret && !ref($secret) && length($secret))) {
-    $secret = $identity->{private_key};
-  }
-  if (!(defined $secret && !ref($secret) && length($secret))) {
-    $secret = $identity->{privkey_secret};
-  }
+    my $secret = $config->{secret};
+    if (!(defined $secret && !ref($secret) && length($secret))) {
+        $secret = $identity->{private_key};
+    }
+    if (!(defined $secret && !ref($secret) && length($secret))) {
+        $secret = $identity->{privkey_secret};
+    }
 
-  if (!(defined $secret && !ref($secret) && length($secret))) {
-    return (
-      undef,
-      {
-        code    => 'auth.backend_unavailable',
-        message => 'no direct secret is configured for the selected identity',
-      }
-    );
-  }
+    if (!(defined $secret && !ref($secret) && length($secret))) {
+        return (
+            undef,
+            {
+                code    => 'auth.backend_unavailable',
+                message => 'no direct secret is configured for the selected identity',
+            }
+        );
+    }
 
-  my $key = eval { Overnet::Core::Nostr->load_key(privkey => $secret) };
-  if (!($key)) {
-    return (
-      undef,
-      {
-        code    => 'auth.backend_unavailable',
-        message => "$EVAL_ERROR",
-      }
-    );
-  }
+    my $key = eval { Overnet::Core::Nostr->load_key(privkey => $secret) };
+    if (!($key)) {
+        return (
+            undef,
+            {
+                code    => 'auth.backend_unavailable',
+                message => "$EVAL_ERROR",
+            }
+        );
+    }
 
-  return ($key, undef);
+    return ($key, undef);
 }
 
 1;

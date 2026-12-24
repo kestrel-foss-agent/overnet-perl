@@ -18,78 +18,78 @@ no Moo;
 sub backend_type { return 'pass'; }
 
 sub load_signing_key {
-  my ($self, %args) = @_;
-  my $config = $args{backend_config} || {};
-  my $entry  = $config->{entry};
+    my ($self, %args) = @_;
+    my $config = $args{backend_config} || {};
+    my $entry  = $config->{entry};
 
-  if (!(defined $entry && !ref($entry) && length($entry))) {
-    return (
-      undef,
-      {
-        code    => 'auth.backend_unavailable',
-        message => 'no pass entry is configured for the selected identity',
-      }
-    );
-  }
+    if (!(defined $entry && !ref($entry) && length($entry))) {
+        return (
+            undef,
+            {
+                code    => 'auth.backend_unavailable',
+                message => 'no pass entry is configured for the selected identity',
+            }
+        );
+    }
 
-  my $runner =
-       $config->{command_runner}
-    || $self->{command_runner}
-    || \&_default_command_runner;
-  my ($stdout, $error) = $runner->('pass', 'show', $entry);
+    my $runner =
+           $config->{command_runner}
+        || $self->{command_runner}
+        || \&_default_command_runner;
+    my ($stdout, $error) = $runner->('pass', 'show', $entry);
 
-  if (defined $error) {
-    return (
-      undef,
-      {
-        code    => 'auth.backend_unavailable',
-        message => $error,
-      }
-    );
-  }
+    if (defined $error) {
+        return (
+            undef,
+            {
+                code    => 'auth.backend_unavailable',
+                message => $error,
+            }
+        );
+    }
 
-  my $secret = $stdout // q{};
-  if (!($secret =~ /\A-----BEGIN\ [^-]+-----\R/smx)) {
-    ($secret) = split /\R/smx, $secret, 2;
-  }
-  if (!(defined $secret && $secret =~ /\S/smx)) {
-    return (
-      undef,
-      {
-        code    => 'auth.backend_unavailable',
-        message => "pass entry $entry did not return a usable secret",
-      }
-    );
-  }
+    my $secret = $stdout // q{};
+    if (!($secret =~ /\A-----BEGIN\ [^-]+-----\R/smx)) {
+        ($secret) = split /\R/smx, $secret, 2;
+    }
+    if (!(defined $secret && $secret =~ /\S/smx)) {
+        return (
+            undef,
+            {
+                code    => 'auth.backend_unavailable',
+                message => "pass entry $entry did not return a usable secret",
+            }
+        );
+    }
 
-  my $key       = eval { Overnet::Core::Nostr->load_key(privkey => $secret) };
-  my $exception = $EVAL_ERROR;
-  if (!$key) {
-    return (
-      undef,
-      {
-        code    => 'auth.backend_unavailable',
-        message => "$exception",
-      }
-    );
-  }
+    my $key       = eval { Overnet::Core::Nostr->load_key(privkey => $secret) };
+    my $exception = $EVAL_ERROR;
+    if (!$key) {
+        return (
+            undef,
+            {
+                code    => 'auth.backend_unavailable',
+                message => "$exception",
+            }
+        );
+    }
 
-  return ($key, undef);
+    return ($key, undef);
 }
 
 sub _default_command_runner {
-  my (@cmd) = @_;
-  my $result = Overnet::Core::Process->run(argv => \@cmd);
-  if (defined $result->{error}) {
-    return (undef, "unable to execute $cmd[0]: $result->{error}");
-  }
-  if ($result->{signal}) {
-    return (undef, "$cmd[0] terminated by signal $result->{signal}");
-  }
-  if ($result->{exit_code} != 0) {
-    return (undef, "$cmd[0] exited with status $result->{exit_code}");
-  }
-  return ($result->{stdout}, undef);
+    my (@cmd) = @_;
+    my $result = Overnet::Core::Process->run(argv => \@cmd);
+    if (defined $result->{error}) {
+        return (undef, "unable to execute $cmd[0]: $result->{error}");
+    }
+    if ($result->{signal}) {
+        return (undef, "$cmd[0] terminated by signal $result->{signal}");
+    }
+    if ($result->{exit_code} != 0) {
+        return (undef, "$cmd[0] exited with status $result->{exit_code}");
+    }
+    return ($result->{stdout}, undef);
 }
 
 1;

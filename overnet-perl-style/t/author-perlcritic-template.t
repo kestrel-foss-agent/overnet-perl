@@ -6,7 +6,7 @@ use Test2::V0;
 my $template = "$FindBin::Bin/../configs/test-templates/xt/author/perlcritic.t";
 
 open my $handle, '<', $template
-  or die "Cannot open $template: $!";
+    or die "Cannot open $template: $!";
 
 my $content = do { local $/; <$handle> };
 

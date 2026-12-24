@@ -9,8 +9,8 @@ use JSON ();
 our $VERSION = '0.001';
 
 my @SCALAR_FIELDS = qw(
-  name description banner icon pubkey self contact
-  software version terms_of_service payments_url
+    name description banner icon pubkey self contact
+    software version terms_of_service payments_url
 );
 
 my @STRUCT_FIELDS = qw(supported_nips limitation fees overnet);
@@ -35,116 +35,116 @@ has _fees            => (is => 'ro');
 no Moo;
 
 sub BUILDARGS {
-  my ($class, @args) = @_;
-  my %args = _constructor_args_hash(@args);
+    my ($class, @args) = @_;
+    my %args = _constructor_args_hash(@args);
 
-  my %known   = map  { $_ => 1 } (@SCALAR_FIELDS, @STRUCT_FIELDS);
-  my @unknown = grep { !$known{$_} } keys %args;
-  if (@unknown) {
-    croak 'unknown argument(s): ' . join ', ', sort @unknown;
-  }
-
-  my %state;
-  for my $field (@SCALAR_FIELDS) {
-    if (exists $args{$field}) {
-      $state{$field} = $args{$field};
+    my %known   = map  { $_ => 1 } (@SCALAR_FIELDS, @STRUCT_FIELDS);
+    my @unknown = grep { !$known{$_} } keys %args;
+    if (@unknown) {
+        croak 'unknown argument(s): ' . join ', ', sort @unknown;
     }
-  }
 
-  $state{_supported_nips} = [@{$args{supported_nips} || []}];
-  $state{_limitation} =
-    ref($args{limitation}) eq 'HASH'
-    ? {%{$args{limitation}}}
-    : undef;
-  $state{_fees} =
-    ref($args{fees}) eq 'HASH'
-    ? {%{$args{fees}}}
-    : undef;
-  $state{overnet} = ref($args{overnet}) eq 'HASH' ? {%{$args{overnet}}} : undef;
+    my %state;
+    for my $field (@SCALAR_FIELDS) {
+        if (exists $args{$field}) {
+            $state{$field} = $args{$field};
+        }
+    }
 
-  return \%state;
+    $state{_supported_nips} = [@{$args{supported_nips} || []}];
+    $state{_limitation} =
+        ref($args{limitation}) eq 'HASH'
+        ? {%{$args{limitation}}}
+        : undef;
+    $state{_fees} =
+        ref($args{fees}) eq 'HASH'
+        ? {%{$args{fees}}}
+        : undef;
+    $state{overnet} = ref($args{overnet}) eq 'HASH' ? {%{$args{overnet}}} : undef;
+
+    return \%state;
 }
 
 sub _constructor_args_hash {
-  my (@args) = @_;
-  return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
-  return @args       if @args % 2 == 0;
-  die "constructor arguments must be a hash or hash reference\n";
+    my (@args) = @_;
+    return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
+    return @args       if @args % 2 == 0;
+    die "constructor arguments must be a hash or hash reference\n";
 }
 
 sub supported_nips {
-  my ($self) = @_;
-  return [@{$self->{_supported_nips} || []}];
+    my ($self) = @_;
+    return [@{$self->{_supported_nips} || []}];
 }
 
 sub limitation {
-  my ($self) = @_;
-  return defined $self->{_limitation} ? {%{$self->{_limitation}}} : undef;
+    my ($self) = @_;
+    return defined $self->{_limitation} ? {%{$self->{_limitation}}} : undef;
 }
 
 sub fees {
-  my ($self) = @_;
-  return defined $self->{_fees} ? {%{$self->{_fees}}} : undef;
+    my ($self) = @_;
+    return defined $self->{_fees} ? {%{$self->{_fees}}} : undef;
 }
 
 sub to_hash {
-  my ($self) = @_;
-  my %doc;
+    my ($self) = @_;
+    my %doc;
 
-  for my $field (@SCALAR_FIELDS) {
-    if (defined $self->$field) {
-      $doc{$field} = $self->$field;
+    for my $field (@SCALAR_FIELDS) {
+        if (defined $self->$field) {
+            $doc{$field} = $self->$field;
+        }
     }
-  }
 
-  my $supported_nips = $self->supported_nips;
-  if (@{$supported_nips}) {
-    $doc{supported_nips} = $supported_nips;
-  }
+    my $supported_nips = $self->supported_nips;
+    if (@{$supported_nips}) {
+        $doc{supported_nips} = $supported_nips;
+    }
 
-  my $limitation = $self->limitation;
-  if (defined $limitation) {
-    $doc{limitation} = $limitation;
-  }
+    my $limitation = $self->limitation;
+    if (defined $limitation) {
+        $doc{limitation} = $limitation;
+    }
 
-  my $fees = $self->fees;
-  if (defined $fees) {
-    $doc{fees} = $fees;
-  }
+    my $fees = $self->fees;
+    if (defined $fees) {
+        $doc{fees} = $fees;
+    }
 
-  my $overnet = $self->overnet;
-  if (defined $overnet) {
-    $doc{overnet} = {%{$overnet}};
-  }
+    my $overnet = $self->overnet;
+    if (defined $overnet) {
+        $doc{overnet} = {%{$overnet}};
+    }
 
-  return \%doc;
+    return \%doc;
 }
 
 sub to_json {
-  my ($self) = @_;
-  return $JSON->encode($self->to_hash);
+    my ($self) = @_;
+    return $JSON->encode($self->to_hash);
 }
 
 my @CORS_HEADERS = (
-  'Access-Control-Allow-Origin: *',
-  'Access-Control-Allow-Headers: Accept',
-  'Access-Control-Allow-Methods: GET, OPTIONS',
+    'Access-Control-Allow-Origin: *',
+    'Access-Control-Allow-Headers: Accept',
+    'Access-Control-Allow-Methods: GET, OPTIONS',
 );
 
 sub to_http_response {
-  my ($self) = @_;
-  my $body = $self->to_json;
-  return join("\r\n",
-    'HTTP/1.1 200 OK',
-    'Content-Type: application/nostr+json',
-    @CORS_HEADERS, 'Content-Length: ' . length($body),
-    )
-    . "\r\n\r\n"
-    . $body;
+    my ($self) = @_;
+    my $body = $self->to_json;
+    return join("\r\n",
+        'HTTP/1.1 200 OK',
+        'Content-Type: application/nostr+json',
+        @CORS_HEADERS, 'Content-Length: ' . length($body),
+        )
+        . "\r\n\r\n"
+        . $body;
 }
 
 sub cors_preflight_response {
-  return join "\r\n", 'HTTP/1.1 204 No Content', @CORS_HEADERS, 'Content-Length: 0', q{}, q{};
+    return join "\r\n", 'HTTP/1.1 204 No Content', @CORS_HEADERS, 'Content-Length: 0', q{}, q{};
 }
 
 1;

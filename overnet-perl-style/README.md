@@ -36,6 +36,20 @@ Perl Style owns the [shared workflow](../.github/workflows/perl-author-style.yml
 for Perl Critic and POD syntax. Repos call it on `main`, so their next fresh CI
 run picks up changes automatically. Updating it doesn't trigger CI in other repos.
 
+The [shared formatting workflow](../.github/workflows/perl-tidy.yml) checks
+all tracked Perl files with the canonical four-space profile, not just modules
+under `lib/`. It includes tests, build files such as `Makefile.PL` and
+`cpanfile`, and scripts identified by a Perl shebang.
+
+To format a checkout locally with the same Perl::Tidy version used in CI:
+
+```bash
+./tools/check-perl-tidy /path/to/repo --profile configs/perltidyrc-overnet --write
+./tools/check-perl-tidy /path/to/repo --profile configs/perltidyrc-overnet
+```
+
+Repeat the formatting command if the second check reports any files.
+
 Repos that already check POD coverage can use the
 [shared coverage action](configs/github-actions/pod-coverage/action.yml).
 Dependencies, local exceptions, API lists, and example expectations stay in each repo.

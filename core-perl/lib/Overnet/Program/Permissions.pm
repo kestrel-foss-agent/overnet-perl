@@ -6,104 +6,104 @@ use Carp qw(croak);
 our $VERSION = '0.001';
 
 my %METHOD_PERMISSIONS = (
-  'config.get'                       => 'config.read',
-  'config.describe'                  => 'config.read',
-  'secrets.get'                      => 'secrets.read',
-  'storage.put'                      => 'storage.write',
-  'storage.get'                      => 'storage.read',
-  'storage.delete'                   => 'storage.write',
-  'storage.list'                     => 'storage.read',
-  'events.append'                    => 'events.append',
-  'events.read'                      => 'events.read',
-  'subscriptions.open'               => 'subscriptions.read',
-  'subscriptions.close'              => 'subscriptions.read',
-  'nostr.publish_event'              => 'nostr.write',
-  'nostr.query_events'               => 'nostr.read',
-  'nostr.open_subscription'          => 'nostr.read',
-  'nostr.read_subscription_snapshot' => 'nostr.read',
-  'nostr.close_subscription'         => 'nostr.read',
-  'timers.schedule'                  => 'timers.write',
-  'timers.cancel'                    => 'timers.write',
-  'adapters.open_session'            => 'adapters.use',
-  'adapters.map_input'               => 'adapters.use',
-  'adapters.derive'                  => 'adapters.use',
-  'adapters.close_session'           => 'adapters.use',
-  'overnet.emit_event'               => 'overnet.emit_event',
-  'overnet.emit_state'               => 'overnet.emit_state',
-  'overnet.emit_private_message'     => 'overnet.emit_private_message',
-  'overnet.emit_capabilities'        => 'overnet.emit_capabilities',
+    'config.get'                       => 'config.read',
+    'config.describe'                  => 'config.read',
+    'secrets.get'                      => 'secrets.read',
+    'storage.put'                      => 'storage.write',
+    'storage.get'                      => 'storage.read',
+    'storage.delete'                   => 'storage.write',
+    'storage.list'                     => 'storage.read',
+    'events.append'                    => 'events.append',
+    'events.read'                      => 'events.read',
+    'subscriptions.open'               => 'subscriptions.read',
+    'subscriptions.close'              => 'subscriptions.read',
+    'nostr.publish_event'              => 'nostr.write',
+    'nostr.query_events'               => 'nostr.read',
+    'nostr.open_subscription'          => 'nostr.read',
+    'nostr.read_subscription_snapshot' => 'nostr.read',
+    'nostr.close_subscription'         => 'nostr.read',
+    'timers.schedule'                  => 'timers.write',
+    'timers.cancel'                    => 'timers.write',
+    'adapters.open_session'            => 'adapters.use',
+    'adapters.map_input'               => 'adapters.use',
+    'adapters.derive'                  => 'adapters.use',
+    'adapters.close_session'           => 'adapters.use',
+    'overnet.emit_event'               => 'overnet.emit_event',
+    'overnet.emit_state'               => 'overnet.emit_state',
+    'overnet.emit_private_message'     => 'overnet.emit_private_message',
+    'overnet.emit_capabilities'        => 'overnet.emit_capabilities',
 );
 
 sub required_permission_for_method {
-  my ($class, $method) = @_;
+    my ($class, $method) = @_;
 
-  if (!(defined $method && !ref($method) && length($method))) {
-    croak "method is required\n";
-  }
+    if (!(defined $method && !ref($method) && length($method))) {
+        croak "method is required\n";
+    }
 
-  return $METHOD_PERMISSIONS{$method};
+    return $METHOD_PERMISSIONS{$method};
 }
 
 sub has_permission {
-  my ($class, %args) = @_;
+    my ($class, %args) = @_;
 
-  my $permissions = $args{permissions};
-  my $permission  = $args{permission};
+    my $permissions = $args{permissions};
+    my $permission  = $args{permission};
 
-  if (defined $permissions && ref($permissions) ne 'ARRAY') {
-    croak "permissions must be an array\n";
-  }
-  if (!(defined $permission && !ref($permission) && length($permission))) {
-    croak "permission is required\n";
-  }
-
-  $permissions ||= [];
-  for my $granted (@{$permissions}) {
-    if (!(defined $granted && !ref($granted))) {
-      next;
+    if (defined $permissions && ref($permissions) ne 'ARRAY') {
+        croak "permissions must be an array\n";
     }
-    if ($granted eq $permission) {
-      return 1;
+    if (!(defined $permission && !ref($permission) && length($permission))) {
+        croak "permission is required\n";
     }
-  }
 
-  return 0;
+    $permissions ||= [];
+    for my $granted (@{$permissions}) {
+        if (!(defined $granted && !ref($granted))) {
+            next;
+        }
+        if ($granted eq $permission) {
+            return 1;
+        }
+    }
+
+    return 0;
 }
 
 sub assert_method_allowed {
-  my ($class, %args) = @_;
+    my ($class, %args) = @_;
 
-  my $method      = $args{method};
-  my $permissions = $args{permissions};
+    my $method      = $args{method};
+    my $permissions = $args{permissions};
 
-  my $required_permission = $class->required_permission_for_method($method);
-  if (!(defined $required_permission)) {
-    CORE::die {
-      code    => 'runtime.permission_denied',
-      message => "No permission mapping for method $method; failing closed",
-      details => {
-        method => $method,
-      },
-    };
-  }
+    my $required_permission = $class->required_permission_for_method($method);
+    if (!(defined $required_permission)) {
+        CORE::die {
+            code    => 'runtime.permission_denied',
+            message => "No permission mapping for method $method; failing closed",
+            details => {
+                method => $method,
+            },
+        };
+    }
 
-  if (
-    !$class->has_permission(
-      permissions => $permissions,
-      permission  => $required_permission,
-    )
-  ) {
-    CORE::die {
-      code    => 'runtime.permission_denied',
-      message => "Permission denied for method $method",
-      details => {
-        method              => $method,
-        required_permission => $required_permission,
-      },
-    };
-  }
+    if (
+        !$class->has_permission(
+            permissions => $permissions,
+            permission  => $required_permission,
+        )
+    ) {
+        CORE::die {
+            code    => 'runtime.permission_denied',
+            message => "Permission denied for method $method",
+            details => {
+                method              => $method,
+                required_permission => $required_permission,
+            },
+        };
+    }
 
-  return 1;
+    return 1;
 }
 
 1;

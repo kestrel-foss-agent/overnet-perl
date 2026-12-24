@@ -7,9 +7,9 @@ use Overnet::Core::Nostr::Connection;
 our $VERSION = '0.001';
 
 sub _setup_handlers {
-  my ($self) = @_;
-  $self->_conn(Overnet::Core::Nostr::Connection->new(connection => $self->_conn));
-  return $self->SUPER::_setup_handlers;
+    my ($self) = @_;
+    $self->_conn(Overnet::Core::Nostr::Connection->new(connection => $self->_conn));
+    return $self->SUPER::_setup_handlers;
 }
 
 1;

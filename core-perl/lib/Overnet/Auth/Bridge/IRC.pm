@@ -10,60 +10,60 @@ use MIME::Base64 qw(encode_base64 decode_base64);
 our $VERSION = '0.001';
 
 sub encode_artifact {
-  my ($class, %args) = @_;
-  my $artifact = $args{artifact};
-  my $command  = $args{command};
-  my $encoding = $args{encoding};
+    my ($class, %args) = @_;
+    my $artifact = $args{artifact};
+    my $command  = $args{command};
+    my $encoding = $args{encoding};
 
-  if (!(ref($artifact) eq 'HASH')) {
-    croak "artifact must be an object\n";
-  }
-  if (!(defined $command && !ref($command) && length($command))) {
-    croak "command is required\n";
-  }
-  if (!(defined $encoding && !ref($encoding) && length($encoding))) {
-    croak "encoding is required\n";
-  }
-  if (
-    !(
-         (($artifact->{type} || q{}) eq 'nostr.event')
-      && (($artifact->{format} || q{}) eq 'nostr.event')
-      && ref($artifact->{value}) eq 'HASH'
-    )
-  ) {
-    croak "artifact must be a nostr.event\n";
-  }
-  if (!($encoding eq 'base64-json')) {
-    croak "unsupported IRC artifact encoding: $encoding\n";
-  }
+    if (!(ref($artifact) eq 'HASH')) {
+        croak "artifact must be an object\n";
+    }
+    if (!(defined $command && !ref($command) && length($command))) {
+        croak "command is required\n";
+    }
+    if (!(defined $encoding && !ref($encoding) && length($encoding))) {
+        croak "encoding is required\n";
+    }
+    if (
+        !(
+               (($artifact->{type} || q{}) eq 'nostr.event')
+            && (($artifact->{format} || q{}) eq 'nostr.event')
+            && ref($artifact->{value}) eq 'HASH'
+        )
+    ) {
+        croak "artifact must be a nostr.event\n";
+    }
+    if (!($encoding eq 'base64-json')) {
+        croak "unsupported IRC artifact encoding: $encoding\n";
+    }
 
-  return {
-    command  => $command,
-    encoding => $encoding,
-    payload  => encode_base64(JSON::encode_json($artifact->{value}), q{}),
-  };
+    return {
+        command  => $command,
+        encoding => $encoding,
+        payload  => encode_base64(JSON::encode_json($artifact->{value}), q{}),
+    };
 }
 
 sub decode_artifact {
-  my ($class, %args) = @_;
-  my $encoding = $args{encoding};
-  my $payload  = $args{payload};
+    my ($class, %args) = @_;
+    my $encoding = $args{encoding};
+    my $payload  = $args{payload};
 
-  if (!(defined $encoding && !ref($encoding) && length($encoding))) {
-    croak "encoding is required\n";
-  }
-  if (!(defined $payload && !ref($payload) && length($payload))) {
-    croak "payload is required\n";
-  }
-  if (!($encoding eq 'base64-json')) {
-    croak "unsupported IRC artifact encoding: $encoding\n";
-  }
+    if (!(defined $encoding && !ref($encoding) && length($encoding))) {
+        croak "encoding is required\n";
+    }
+    if (!(defined $payload && !ref($payload) && length($payload))) {
+        croak "payload is required\n";
+    }
+    if (!($encoding eq 'base64-json')) {
+        croak "unsupported IRC artifact encoding: $encoding\n";
+    }
 
-  return {
-    type   => 'nostr.event',
-    format => 'nostr.event',
-    value  => Overnet::Core::JSON::decode_base64_json($payload),
-  };
+    return {
+        type   => 'nostr.event',
+        format => 'nostr.event',
+        value  => Overnet::Core::JSON::decode_base64_json($payload),
+    };
 }
 
 1;

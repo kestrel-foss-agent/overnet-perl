@@ -13,91 +13,91 @@ has adapter_factory => (is => 'ro', reader   => '_adapter_factory');
 no Moo;
 
 sub BUILDARGS {
-  my ($class, @args) = @_;
-  my %args            = _constructor_args_hash(@args);
-  my $adapter_factory = $args{adapter_factory} || Overnet::Program::AdapterFactory->new;
+    my ($class, @args) = @_;
+    my %args            = _constructor_args_hash(@args);
+    my $adapter_factory = $args{adapter_factory} || Overnet::Program::AdapterFactory->new;
 
-  if (!(ref($adapter_factory) && $adapter_factory->isa('Overnet::Program::AdapterFactory'))) {
-    croak "adapter_factory must be an Overnet::Program::AdapterFactory instance\n";
-  }
+    if (!(ref($adapter_factory) && $adapter_factory->isa('Overnet::Program::AdapterFactory'))) {
+        croak "adapter_factory must be an Overnet::Program::AdapterFactory instance\n";
+    }
 
-  return {
-    adapters        => {},
-    adapter_factory => $adapter_factory,
-  };
+    return {
+        adapters        => {},
+        adapter_factory => $adapter_factory,
+    };
 }
 
 sub _constructor_args_hash {
-  my (@args) = @_;
-  return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
-  return @args       if @args % 2 == 0;
-  die "constructor arguments must be a hash or hash reference\n";
+    my (@args) = @_;
+    return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
+    return @args       if @args % 2 == 0;
+    die "constructor arguments must be a hash or hash reference\n";
 }
 
 sub register {
-  my ($self, %args) = @_;
+    my ($self, %args) = @_;
 
-  my $adapter_id = $args{adapter_id};
-  my $adapter    = $args{adapter};
+    my $adapter_id = $args{adapter_id};
+    my $adapter    = $args{adapter};
 
-  if (!(defined $adapter_id && !ref($adapter_id) && length($adapter_id))) {
-    croak "adapter_id is required\n";
-  }
-  if (!(defined $adapter && ref($adapter))) {
-    croak "adapter is required\n";
-  }
+    if (!(defined $adapter_id && !ref($adapter_id) && length($adapter_id))) {
+        croak "adapter_id is required\n";
+    }
+    if (!(defined $adapter && ref($adapter))) {
+        croak "adapter is required\n";
+    }
 
-  $self->{adapters}{$adapter_id} = $adapter;
-  return 1;
+    $self->{adapters}{$adapter_id} = $adapter;
+    return 1;
 }
 
 sub register_definition {
-  my ($self, %args) = @_;
+    my ($self, %args) = @_;
 
-  my $adapter_id = $args{adapter_id};
-  my $definition = $args{definition};
+    my $adapter_id = $args{adapter_id};
+    my $definition = $args{definition};
 
-  if (!(defined $adapter_id && !ref($adapter_id) && length($adapter_id))) {
-    croak "adapter_id is required\n";
-  }
-  if (!(defined $definition && ref($definition) eq 'HASH')) {
-    croak "definition is required\n";
-  }
+    if (!(defined $adapter_id && !ref($adapter_id) && length($adapter_id))) {
+        croak "adapter_id is required\n";
+    }
+    if (!(defined $definition && ref($definition) eq 'HASH')) {
+        croak "definition is required\n";
+    }
 
-  $self->{adapters}{$adapter_id} = $definition;
-  return 1;
+    $self->{adapters}{$adapter_id} = $definition;
+    return 1;
 }
 
 sub get {
-  my ($self, $adapter_id) = @_;
-  if (!(defined $adapter_id)) {
-    return;
-  }
-  return $self->{adapters}{$adapter_id};
+    my ($self, $adapter_id) = @_;
+    if (!(defined $adapter_id)) {
+        return;
+    }
+    return $self->{adapters}{$adapter_id};
 }
 
 sub build {
-  my ($self, $adapter_id) = @_;
-  my $entry = $self->get($adapter_id);
-  if (!(defined $entry)) {
-    return;
-  }
+    my ($self, $adapter_id) = @_;
+    my $entry = $self->get($adapter_id);
+    if (!(defined $entry)) {
+        return;
+    }
 
-  if (ref($entry) eq 'HASH' && exists $entry->{kind}) {
-    return $self->{adapter_factory}->build(definition => $entry);
-  }
+    if (ref($entry) eq 'HASH' && exists $entry->{kind}) {
+        return $self->{adapter_factory}->build(definition => $entry);
+    }
 
-  return $entry;
+    return $entry;
 }
 
 sub has {
-  my ($self, $adapter_id) = @_;
-  return defined $self->get($adapter_id) ? 1 : 0;
+    my ($self, $adapter_id) = @_;
+    return defined $self->get($adapter_id) ? 1 : 0;
 }
 
 sub adapter_ids {
-  my ($self) = @_;
-  return [sort keys %{$self->{adapters}}];
+    my ($self) = @_;
+    return [sort keys %{$self->{adapters}}];
 }
 
 1;

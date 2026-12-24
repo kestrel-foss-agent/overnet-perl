@@ -11,10 +11,10 @@ my $pid = fork;
 die "fork failed: $!\n" if !defined $pid;
 
 if (!$pid) {
-  close $reader;
-  print {$writer} unpack('H*', random_bytes(32));
-  close $writer;
-  exit 0;
+    close $reader;
+    print {$writer} unpack('H*', random_bytes(32));
+    close $writer;
+    exit 0;
 }
 
 close $writer;

@@ -12,31 +12,31 @@ has connection => (is => 'ro', required => 1, handles => [qw(send close)]);
 no Moo;
 
 sub on {
-  my ($self, $name, $callback) = @_;
-  my $weak = $self;
-  weaken $weak;
-  return $self->connection->on(
-    $name => sub {
-      my (undef, @args) = @_;
-      my $wrapper = $weak or return;
-      if ($name eq 'each_message') {
-        my $ok = eval { _validate_message($args[0]->body); 1; };
-        return if !$ok;
-      }
-      return $callback->($wrapper, @args);
-    }
-  );
+    my ($self, $name, $callback) = @_;
+    my $weak = $self;
+    weaken $weak;
+    return $self->connection->on(
+        $name => sub {
+            my (undef, @args) = @_;
+            my $wrapper = $weak or return;
+            if ($name eq 'each_message') {
+                my $ok = eval { _validate_message($args[0]->body); 1; };
+                return if !$ok;
+            }
+            return $callback->($wrapper, @args);
+        }
+    );
 }
 
 sub _validate_message {
-  my ($raw) = @_;
-  croak 'oversized relay message' if length($raw) > 1_048_576;
-  my $message = Overnet::Core::JSON::decode_json($raw);
-  croak 'invalid relay message' if ref($message) ne 'ARRAY' || !@{$message};
-  if ($message->[0] eq 'EVENT') {
-    Overnet::Core::Nostr::Event->assert_wire_types($message->[2]);
-  }
-  return;
+    my ($raw) = @_;
+    croak 'oversized relay message' if length($raw) > 1_048_576;
+    my $message = Overnet::Core::JSON::decode_json($raw);
+    croak 'invalid relay message' if ref($message) ne 'ARRAY' || !@{$message};
+    if ($message->[0] eq 'EVENT') {
+        Overnet::Core::Nostr::Event->assert_wire_types($message->[2]);
+    }
+    return;
 }
 
 1;

@@ -12,20 +12,20 @@ my $PARSER = Cpanel::JSON::XS->new->utf8->allow_dupkeys(0);
 $PARSER->max_depth(64);
 
 sub decode_json {
-  my ($text) = @_;
-  if (!defined $text || ref $text) {
-    croak 'JSON input must be text';
-  }
-  my $bytes = utf8::is_utf8($text) ? encode('utf8', $text, FB_CROAK | LEAVE_SRC) : $text;
-  return $PARSER->decode($bytes);
+    my ($text) = @_;
+    if (!defined $text || ref $text) {
+        croak 'JSON input must be text';
+    }
+    my $bytes = utf8::is_utf8($text) ? encode('utf8', $text, FB_CROAK | LEAVE_SRC) : $text;
+    return $PARSER->decode($bytes);
 }
 
 sub decode_base64_json {
-  my ($encoded) = @_;
-  croak 'Invalid base64 JSON encoding' if !defined($encoded) || ref($encoded);
-  my $decoded = decode_base64($encoded);
-  croak 'Invalid base64 JSON encoding' if encode_base64($decoded, q{}) ne $encoded;
-  return decode_json($decoded);
+    my ($encoded) = @_;
+    croak 'Invalid base64 JSON encoding' if !defined($encoded) || ref($encoded);
+    my $decoded = decode_base64($encoded);
+    croak 'Invalid base64 JSON encoding' if encode_base64($decoded, q{}) ne $encoded;
+    return decode_json($decoded);
 }
 
 1;

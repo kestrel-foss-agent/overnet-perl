@@ -9,8 +9,8 @@ our $VERSION = '0.001';
 no Moo;
 
 sub load_signing_key {
-  my ($self) = @_;
-  croak "load_signing_key must be implemented by " . ref($self) . "\n";
+    my ($self) = @_;
+    croak "load_signing_key must be implemented by " . ref($self) . "\n";
 }
 
 1;

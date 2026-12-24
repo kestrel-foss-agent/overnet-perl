@@ -8,79 +8,79 @@ use JSON ();
 our $VERSION = '0.001';
 
 sub _check_acceptance {
-  my ($self, $accepted_at, $assignment_id) = @_;
-  croak 'Invalid acceptance time' if defined($accepted_at) && (ref($accepted_at) || $accepted_at !~ /\A[0-9]+\z/mxs);
-  croak 'Invalid acceptance assignment'
-    if defined($assignment_id)
-    && (!defined($accepted_at) || ref($assignment_id) || $assignment_id !~ /\A[0-9a-f]{64}\z/mxs);
-  return;
+    my ($self, $accepted_at, $assignment_id) = @_;
+    croak 'Invalid acceptance time' if defined($accepted_at) && (ref($accepted_at) || $accepted_at !~ /\A[0-9]+\z/mxs);
+    croak 'Invalid acceptance assignment'
+        if defined($assignment_id)
+        && (!defined($accepted_at) || ref($assignment_id) || $assignment_id !~ /\A[0-9a-f]{64}\z/mxs);
+    return;
 }
 
 sub store {
-  my ($self, $event, $acceptance, $assignment_id) = @_;
-  $self->_check_acceptance($acceptance, $assignment_id);
-  my $stored = $self->SUPER::store($event);
-  if ($stored && $self->get_by_id($event->id) && defined $acceptance) {
-    $self->{_accepted_at}{$event->id} = $acceptance;
-    if (defined $assignment_id) {
-      $self->{_assignments}{$event->id} = $assignment_id;
+    my ($self, $event, $acceptance, $assignment_id) = @_;
+    $self->_check_acceptance($acceptance, $assignment_id);
+    my $stored = $self->SUPER::store($event);
+    if ($stored && $self->get_by_id($event->id) && defined $acceptance) {
+        $self->{_accepted_at}{$event->id} = $acceptance;
+        if (defined $assignment_id) {
+            $self->{_assignments}{$event->id} = $assignment_id;
+        }
     }
-  }
-  return $stored;
+    return $stored;
 }
 
 sub acceptance_for {
-  my ($self, $id) = @_;
-  return if !exists $self->{_accepted_at}{$id};
-  my $receipt = {event_id => $id, accepted_at => $self->{_accepted_at}{$id}};
-  if (exists $self->{_assignments}{$id}) {
-    $receipt->{assignment_id} = $self->{_assignments}{$id};
-  }
-  return $receipt;
+    my ($self, $id) = @_;
+    return if !exists $self->{_accepted_at}{$id};
+    my $receipt = {event_id => $id, accepted_at => $self->{_accepted_at}{$id}};
+    if (exists $self->{_assignments}{$id}) {
+        $receipt->{assignment_id} = $self->{_assignments}{$id};
+    }
+    return $receipt;
 }
 
 sub delete_by_id {
-  my ($self, $id) = @_;
-  my $event = $self->SUPER::delete_by_id($id);
-  delete $self->{_accepted_at}{$id};
-  delete $self->{_assignments}{$id};
-  if ($event) {
-    my %tags = map { @{$_} >= 2 ? ($_->[0] => $_->[1]) : () } @{$event->tags};
-    if ($event->kind == 37_800) {
-      my $key = $self->object_key($tags{overnet_ot}, $tags{overnet_oid}, $event->pubkey);
-      my $old = $self->{_discarded_states}{$key};
-      if (!$old
-        || $event->created_at > $old->{created_at}
-        || ($event->created_at == $old->{created_at} && $id lt $old->{id})) {
-        $self->{_discarded_states}{$key} = {id => $id, created_at => $event->created_at};
-      }
-    } elsif ($event->kind == 7801 && defined $tags{e}) {
-      $self->{_discarded_removals}{$tags{e}} = 1;
+    my ($self, $id) = @_;
+    my $event = $self->SUPER::delete_by_id($id);
+    delete $self->{_accepted_at}{$id};
+    delete $self->{_assignments}{$id};
+    if ($event) {
+        my %tags = map { @{$_} >= 2 ? ($_->[0] => $_->[1]) : () } @{$event->tags};
+        if ($event->kind == 37_800) {
+            my $key = $self->object_key($tags{overnet_ot}, $tags{overnet_oid}, $event->pubkey);
+            my $old = $self->{_discarded_states}{$key};
+            if (  !$old
+                || $event->created_at > $old->{created_at}
+                || ($event->created_at == $old->{created_at} && $id lt $old->{id})) {
+                $self->{_discarded_states}{$key} = {id => $id, created_at => $event->created_at};
+            }
+        } elsif ($event->kind == 7801 && defined $tags{e}) {
+            $self->{_discarded_removals}{$tags{e}} = 1;
+        }
     }
-  }
-  return $event;
+    return $event;
 }
 
 sub object_key {
-  my ($self, @parts) = @_;
-  return JSON::encode_json(\@parts);
+    my ($self, @parts) = @_;
+    return JSON::encode_json(\@parts);
 }
 
 sub discarded_state {
-  my ($self, @parts) = @_;
-  return $self->{_discarded_states}{$self->object_key(@parts)};
+    my ($self, @parts) = @_;
+    return $self->{_discarded_states}{$self->object_key(@parts)};
 }
 
 sub discarded_removal {
-  my ($self, $id) = @_;
-  return $self->{_discarded_removals}{$id};
+    my ($self, $id) = @_;
+    return $self->{_discarded_removals}{$id};
 }
 
 sub clear {
-  my ($self) = @_;
-  $self->SUPER::clear;
-  delete @{$self}{qw(_accepted_at _assignments _discarded_states _discarded_removals)};
-  return 1;
+    my ($self) = @_;
+    $self->SUPER::clear;
+    delete @{$self}{qw(_accepted_at _assignments _discarded_states _discarded_removals)};
+    return 1;
 }
 
 1;

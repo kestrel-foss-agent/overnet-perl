@@ -14,25 +14,25 @@ ok -f $script, 'authority relay entrypoint exists';
 # help and validation-failure paths are exercised here; both exit before the
 # relay enters its event loop, so no timeout is needed.
 sub _run {
-  my (@args) = @_;
-  my $stderr = gensym();
-  my $pid    = open3(my $in, my $stdout, $stderr, $^X, $script, @args);
-  close $in;
-  my $out = do { local $/ = undef; <$stdout> };
-  my $err = do { local $/ = undef; <$stderr> };
-  close $stdout;
-  close $stderr;
-  waitpid $pid, 0;
-  return { exit_code => $? >> 8, stdout => $out, stderr => $err };
+    my (@args) = @_;
+    my $stderr = gensym();
+    my $pid    = open3(my $in, my $stdout, $stderr, $^X, $script, @args);
+    close $in;
+    my $out = do { local $/ = undef; <$stdout> };
+    my $err = do { local $/ = undef; <$stderr> };
+    close $stdout;
+    close $stderr;
+    waitpid $pid, 0;
+    return {exit_code => $? >> 8, stdout => $out, stderr => $err};
 }
 
 my $help = _run('--help');
 is $help->{exit_code}, 0, '--help exits cleanly';
-like $help->{stdout}, qr/--snapshot-pubkey\b/mx, 'help documents snapshot pubkeys';
-like $help->{stdout}, qr/--grant-kind\b/mx,      'help documents the grant kind';
-like $help->{stdout}, qr/--store-file\b/mx,      'help documents the store file';
+like $help->{stdout}, qr/--snapshot-pubkey\b/mx,                'help documents snapshot pubkeys';
+like $help->{stdout}, qr/--grant-kind\b/mx,                     'help documents the grant kind';
+like $help->{stdout}, qr/--store-file\b/mx,                     'help documents the store file';
 like $help->{stdout}, qr/--max-content-events\b[^\n]*opt-in/mx, 'help distinguishes optional content eviction';
-like $help->{stdout}, qr/--health-file\b/mx,     'help documents the health file';
+like $help->{stdout}, qr/--health-file\b/mx,                    'help documents the health file';
 
 my $bad_pubkey = _run('--snapshot-pubkey', 'not-hex');
 isnt $bad_pubkey->{exit_code}, 0, 'a malformed snapshot pubkey is rejected';

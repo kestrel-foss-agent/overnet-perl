@@ -7,35 +7,36 @@ use Symbol     qw(gensym);
 use Test2::V0;
 
 sub _run_help {
-  my (@command) = @_;
-  my $stderr    = gensym();
-  my $pid       = open3(undef, my $stdout, $stderr, @command, '--help',);
+    my (@command) = @_;
+    my $stderr    = gensym();
+    my $pid       = open3(undef, my $stdout, $stderr, @command, '--help',);
 
-  my $stdout_text = do { local $/ = undef; <$stdout> };
-  my $stderr_text = do { local $/ = undef; <$stderr> };
-  close $stdout;
-  close $stderr;
-  waitpid($pid, 0);
+    my $stdout_text = do { local $/ = undef; <$stdout> };
+    my $stderr_text = do { local $/ = undef; <$stderr> };
+    close $stdout;
+    close $stderr;
+    waitpid($pid, 0);
 
-  return {
-    exit_code => $? >> 8,
-    stdout    => $stdout_text,
-    stderr    => $stderr_text,
-  };
+    return {
+        exit_code => $? >> 8,
+        stdout    => $stdout_text,
+        stderr    => $stderr_text,
+    };
 }
 
 sub _slurp {
-  my ($path) = @_;
-  open my $fh, '<', $path
-    or die "Can't open $path: $!";
-  local $/ = undef;
-  return <$fh>;
+    my ($path) = @_;
+    open my $fh, '<', $path
+        or die "Can't open $path: $!";
+    local $/ = undef;
+    return <$fh>;
 }
 
 my $code_root    = File::Spec->catdir($FindBin::Bin, '..');
 my $project_root = File::Spec->catdir($code_root,    '..');
-my $irc_root = File::Spec->catdir($project_root, 'irc-server');
-$irc_root = File::Spec->catdir($project_root, '..', 'irc-server') if !-f File::Spec->catfile($irc_root, 'bin', 'overnet-irc-server');
+my $irc_root     = File::Spec->catdir($project_root, 'irc-server');
+$irc_root = File::Spec->catdir($project_root, '..', 'irc-server')
+    if !-f File::Spec->catfile($irc_root, 'bin', 'overnet-irc-server');
 
 my $relay_service_script = File::Spec->catfile($code_root, 'bin',    'overnet-relay-service.pl');
 my $irc_command          = File::Spec->catfile($irc_root,  'bin',    'overnet-irc-server');
@@ -65,7 +66,7 @@ like $irc_help->{stdout}, qr/--health-file\b/mx, 'IRC service wrapper exposes --
 like $irc_help->{stdout}, qr/--log-file\b/mx,    'IRC service wrapper exposes --log-file';
 like $irc_help->{stdout}, qr/--tls\b/mx,         'IRC service wrapper exposes TLS controls';
 like $irc_help->{stdout}, qr/--authority-relay-url\b/mx,
-  'IRC service wrapper exposes authoritative relay configuration';
+    'IRC service wrapper exposes authoritative relay configuration';
 
 my $relay_unit_text = _slurp($relay_unit);
 like $relay_unit_text, qr/ExecStart=.*overnet-relay-service\.pl/mx, 'relay unit runs the relay service wrapper';
@@ -73,15 +74,14 @@ like $relay_unit_text, qr/EnvironmentFile=.*overnet-relay\.env/mx,  'relay unit 
 like $relay_unit_text, qr/--health-file/mx,                         'relay unit configures a health file';
 like $relay_unit_text, qr/--log-file/mx,                            'relay unit configures a log file';
 like $relay_unit_text, qr/^Environment=OVERNET_RELAY_MAX_EVENTS=10000$/mx,
-  'existing environment files receive the bounded default';
-like $relay_unit_text, qr/--max-events\s+\$\{OVERNET_RELAY_MAX_EVENTS\}/mx,
-  'relay unit passes the operator limit';
+    'existing environment files receive the bounded default';
+like $relay_unit_text, qr/--max-events\s+\$\{OVERNET_RELAY_MAX_EVENTS\}/mx, 'relay unit passes the operator limit';
 
 my $irc_unit_text = _slurp($irc_unit);
 like $irc_unit_text, qr/ExecStart=.*overnet-irc-server\s+service/mx, 'IRC unit runs the IRC service wrapper';
-like $irc_unit_text, qr/EnvironmentFile=.*overnet-irc\.env/mx,  'IRC unit uses an environment file';
-like $irc_unit_text, qr/--health-file/mx,                       'IRC unit configures a health file';
-like $irc_unit_text, qr/--log-file/mx,                          'IRC unit configures a log file';
+like $irc_unit_text, qr/EnvironmentFile=.*overnet-irc\.env/mx,       'IRC unit uses an environment file';
+like $irc_unit_text, qr/--health-file/mx,                            'IRC unit configures a health file';
+like $irc_unit_text, qr/--log-file/mx,                               'IRC unit configures a log file';
 
 my $relay_env_text = _slurp($relay_env);
 like $relay_env_text, qr/OVERNET_RELAY_STORE_FILE=/mx,             'relay env example exposes store path';

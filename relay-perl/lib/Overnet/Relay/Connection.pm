@@ -15,49 +15,49 @@ has max_message_length => (is => 'ro');
 no Moo;
 
 sub on {
-  my ($self, $event, $callback) = @_;
-  my $weak = $self;
-  weaken $weak;
-  return $self->connection->on(
-    $event => sub {
-      my (undef, @args) = @_;
-      my $wrapper = $weak or return;
-      if ($event eq 'each_message') {
-        my $raw = $args[0]->body;
-        my $ok  = (!defined $wrapper->max_message_length || length($raw) <= $wrapper->max_message_length)
-          && eval {
-          my $decoded = Overnet::Core::JSON::decode_json($raw);
-          croak 'invalid message' if ref($decoded) ne 'ARRAY' || !@{$decoded};
-          if ($decoded->[0] eq 'EVENT' || $decoded->[0] eq 'AUTH') {
-            Overnet::Core::Nostr::Event->assert_wire_types($decoded->[1]);
-          }
-          1;
-          };
-        if (!$ok) {
-          $wrapper->send(JSON::encode_json(['NOTICE', 'invalid: malformed or oversized JSON message']));
-          return;
+    my ($self, $event, $callback) = @_;
+    my $weak = $self;
+    weaken $weak;
+    return $self->connection->on(
+        $event => sub {
+            my (undef, @args) = @_;
+            my $wrapper = $weak or return;
+            if ($event eq 'each_message') {
+                my $raw = $args[0]->body;
+                my $ok  = (!defined $wrapper->max_message_length || length($raw) <= $wrapper->max_message_length)
+                    && eval {
+                    my $decoded = Overnet::Core::JSON::decode_json($raw);
+                    croak 'invalid message' if ref($decoded) ne 'ARRAY' || !@{$decoded};
+                    if ($decoded->[0] eq 'EVENT' || $decoded->[0] eq 'AUTH') {
+                        Overnet::Core::Nostr::Event->assert_wire_types($decoded->[1]);
+                    }
+                    1;
+                    };
+                if (!$ok) {
+                    $wrapper->send(JSON::encode_json(['NOTICE', 'invalid: malformed or oversized JSON message']));
+                    return;
+                }
+            }
+            return $callback->($wrapper, @args);
         }
-      }
-      return $callback->($wrapper, @args);
-    }
-  );
+    );
 }
 
 sub send {    ## no critic (Subroutines::ProhibitBuiltinHomonyms) -- Implements the inherited connection interface.
-  my ($self, $wire) = @_;
-  my $message  = Overnet::Core::JSON::decode_json($wire);
-  my $outcomes = join q{|},
-    qw(accepted invalid unauthorized payment_required policy_denied not_found unsupported unavailable);
-  if ($message->[0] eq 'OK' || $message->[0] eq 'CLOSED') {
-    my $index = $message->[0] eq 'OK' ? 3 : 2;
-    my $text  = $message->[$index] // q{};
-    if ($text !~ /\A(?:$outcomes):/mxs) {
-      my $code = $message->[0] eq 'OK' && $message->[2] ? 'accepted' : 'invalid';
-      $message->[$index] = "$code: $text";
-      $wire = JSON::encode_json($message);
+    my ($self, $wire) = @_;
+    my $message  = Overnet::Core::JSON::decode_json($wire);
+    my $outcomes = join q{|},
+        qw(accepted invalid unauthorized payment_required policy_denied not_found unsupported unavailable);
+    if ($message->[0] eq 'OK' || $message->[0] eq 'CLOSED') {
+        my $index = $message->[0] eq 'OK' ? 3 : 2;
+        my $text  = $message->[$index] // q{};
+        if ($text !~ /\A(?:$outcomes):/mxs) {
+            my $code = $message->[0] eq 'OK' && $message->[2] ? 'accepted' : 'invalid';
+            $message->[$index] = "$code: $text";
+            $wire = JSON::encode_json($message);
+        }
     }
-  }
-  return $self->connection->send($wire);
+    return $self->connection->send($wire);
 }
 
 1;

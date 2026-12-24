@@ -1,0 +1,13 @@
+name: Perl formatting
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tidy:
+    uses: ./.github/workflows/perl-tidy.yml
