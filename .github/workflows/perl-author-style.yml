@@ -58,7 +58,18 @@ jobs:
           configs="$GITHUB_WORKSPACE/style/overnet-perl-style/configs"
           echo "CRITIC_PROFILE=$configs/perlcriticrc-overnet" >> "$GITHUB_ENV"
           # RequireTidyCode finds .perltidyrc in the working directory, outside both checkouts.
-          ln -s "$configs/perltidyrc-overnet" .perltidyrc
+          # Transition only: callers still carrying the exact former profile use it
+          # until their formatting PR updates their checked-in configuration.
+          # Do not accept arbitrary caller-specific formatting options.
+          legacy="$RUNNER_TEMP/perltidyrc-two-space"
+          sed -e 's/^-i=4$/-i=2/' -e 's/^-ci=4$/-ci=2/' "$configs/perltidyrc-overnet" > "$legacy"
+          caller_tidy="caller/$COMPONENT/.perltidyrc"
+          if [[ ! -L "$caller_tidy" ]] && cmp -s "$caller_tidy" "$legacy"; then
+            echo "Using the legacy two-space profile during the indentation rollout"
+            ln -s "$legacy" .perltidyrc
+          else
+            ln -s "$configs/perltidyrc-overnet" .perltidyrc
+          fi
       - name: Keep the caller's banned-module list
         if: inputs.caller-module-exclusions
         run: |
