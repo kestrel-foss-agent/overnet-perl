@@ -7,6 +7,8 @@ use Overnet::Core::Nostr;
 
 our $VERSION = '0.001';
 
+sub delegation_grant_kind { return 14_142; }
+
 sub create_auth_event {
     my ($class, %args) = @_;
     my $key       = _require_key($args{key});
@@ -79,7 +81,6 @@ sub create_delegation_grant_event {
     my $delegate_pubkey = $args{delegate_pubkey};
     my $session_id      = $args{session_id};
     my $expires_at      = $args{expires_at};
-    my $kind            = exists $args{kind} ? $args{kind} : 14_142;
     my $nick            = $args{nick};
     my $created_at =
         exists $args{created_at} ? $args{created_at} : int(time());
@@ -90,7 +91,6 @@ sub create_delegation_grant_event {
         delegate_pubkey => $delegate_pubkey,
         session_id      => $session_id,
         expires_at      => $expires_at,
-        kind            => $kind,
         created_at      => $created_at,
         nick            => $nick,
     );
@@ -99,8 +99,10 @@ sub create_delegation_grant_event {
         return _invalid($error);
     }
 
+    return _invalid('kind must be 14142') if exists $args{kind} && !_is_grant_kind($args{kind});
+
     return $key->create_event_hash(
-        kind       => 0 + $kind,
+        kind       => delegation_grant_kind(),
         created_at => $created_at + 0,
         content    => q{},
         tags       => [
@@ -122,7 +124,6 @@ sub verify_delegation_grant {
     my $delegate_pubkey  = $args{delegate_pubkey};
     my $session_id       = $args{session_id};
     my $expires_at       = $args{expires_at};
-    my $kind             = exists $args{kind} ? $args{kind} : 14_142;
     my $event_hash       = $args{event};
 
     my $error = _validate_grant_verification(
@@ -132,7 +133,6 @@ sub verify_delegation_grant {
         delegate_pubkey  => $delegate_pubkey,
         session_id       => $session_id,
         expires_at       => $expires_at,
-        kind             => $kind,
     );
 
     if (defined $error) {
@@ -144,6 +144,9 @@ sub verify_delegation_grant {
         return _invalid($event_error);
     }
 
+    return _invalid('delegation event uses the wrong event kind')
+        if exists $args{kind} && !_is_grant_kind($args{kind});
+
     $error = _verify_grant_event(
         event            => $event,
         authority_pubkey => $authority_pubkey,
@@ -152,7 +155,6 @@ sub verify_delegation_grant {
         delegate_pubkey  => $delegate_pubkey,
         session_id       => $session_id,
         expires_at       => $expires_at,
-        kind             => $kind,
     );
     if (defined $error) {
         return _invalid($error);
@@ -185,7 +187,7 @@ sub verify_delegated_action_grant {
     }
     my $verified = eval { $grant->validate; 1 };
     return _invalid('delegation grant signature is invalid') if !$verified;
-    if ($grant->kind != $args{grant_kind}) {
+    if (!_matches_grant_kind($grant, \%args)) {
         return _invalid('delegation grant uses the wrong event kind');
     }
     if ($grant->pubkey ne $args{actor_pubkey}) {
@@ -287,7 +289,6 @@ sub _validate_grant_common {
         [hex_pubkey       => delegate_pubkey => $args{delegate_pubkey}],
         [non_empty_string => session_id      => $args{session_id}],
         [digits           => expires_at      => $args{expires_at}],
-        [positive_integer => kind            => $args{kind}],
     ) {
         my ($type, $name, $value) = @{$check};
         my $error = _validate_grant_field($type, $name, $value);
@@ -309,9 +310,6 @@ sub _validate_grant_field {
     if ($type eq 'digits') {
         return _validate_digits($name, $value);
     }
-    if ($type eq 'positive_integer') {
-        return _validate_positive_integer($name, $value);
-    }
     croak "Unknown delegation grant field validator: $type\n";
 }
 
@@ -330,9 +328,15 @@ sub _validate_digits {
     return defined $value && !ref($value) && $value =~ /\A[0-9]+\z/mxs ? undef : "$name is required";
 }
 
-sub _validate_positive_integer {
-    my ($name, $value) = @_;
-    return defined $value && !ref($value) && $value =~ /\A[1-9]\d*\z/mxs ? undef : "$name must be a positive integer";
+sub _matches_grant_kind {
+    my ($grant, $args) = @_;
+    return $grant->kind == delegation_grant_kind()
+        && (!exists $args->{grant_kind} || _is_grant_kind($args->{grant_kind}));
+}
+
+sub _is_grant_kind {
+    my ($kind) = @_;
+    return defined $kind && !ref($kind) && $kind eq delegation_grant_kind();
 }
 
 sub _validate_created_at {
@@ -353,7 +357,7 @@ sub _verify_grant_event {
 sub _verify_grant_identity {
     my (%args) = @_;
     my $event = $args{event};
-    if (!($event->kind == $args{kind})) {
+    if (!($event->kind == delegation_grant_kind())) {
         return 'delegation event uses the wrong event kind';
     }
     if (!($event->pubkey eq $args{authority_pubkey})) {
@@ -462,13 +466,19 @@ Public API entry point.
 
 Public API entry point.
 
+=head2 delegation_grant_kind
+
+The fixed Overnet delegation grant event kind, 14142.
+
 =head2 create_delegation_grant_event
 
-Public API entry point.
+Creates a signed delegation grant of kind 14142. The legacy C<kind> argument
+is optional and must match the protocol kind if supplied.
 
 =head2 verify_delegation_grant
 
-Verify the signed grant against the service's authenticated session. For a
+Verify the signed grant against the service's authenticated session. The
+legacy C<kind> argument is optional and must match the protocol kind. For a
 named object, supply the C<assignment_id> from the verified route used when
 issuing the fresh session identifier. Retain the returned C<activation> only
 in trusted state for that session and object. Never create an activation
@@ -478,7 +488,9 @@ from a received or restored grant alone.
 
 Checks the binding between an accepted grant and a delegated action, returning
 C<valid> with the effective C<pubkey>, or C<valid =E<gt> 0> and C<reason>.
-Arguments are C<grant>, C<event>, C<actor_pubkey>, C<relay_url>, and C<grant_kind>.
+Arguments are C<grant>, C<event>, C<actor_pubkey>, and C<relay_url>. The
+grant must be kind 14142. The legacy C<grant_kind> argument is optional and
+must match the protocol kind if supplied.
 
 C<grant> and C<event> must be signature-validated event objects exposing
 C<kind>, C<pubkey>, C<tags>, C<id> and C<created_at>. The grant signature is

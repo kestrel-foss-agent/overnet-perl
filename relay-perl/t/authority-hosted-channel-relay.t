@@ -20,9 +20,8 @@ my $snapshot_key         = Net::Nostr::Key->new;
 sub _relay {
     my (%args) = @_;
     return build_authoritative_relay(
-        clock      => sub { $BASE_TIME + 1000 },
-        relay_url  => $RELAY_URL,
-        grant_kind => $GRANT_KIND,
+        clock     => sub { $BASE_TIME + 1000 },
+        relay_url => $RELAY_URL,
         %args,
     );
 }
@@ -704,10 +703,13 @@ subtest 'constructor validates relay_url, grant_kind, and store_file' => sub {
         qr/relay_url\ is\ required/mx, 'missing relay_url rejected';
     like dies { build_authoritative_relay(relay_url => q{}, grant_kind => $GRANT_KIND) },
         qr/relay_url\ is\ required/mx, 'empty relay_url rejected';
-    like dies { build_authoritative_relay(relay_url => $RELAY_URL) },
-        qr/grant_kind\ must\ be\ a\ positive\ integer/mx, 'missing grant_kind rejected';
+    ok lives { build_authoritative_relay(relay_url => $RELAY_URL) }, 'grant_kind is not required';
+    ok lives { build_authoritative_relay(relay_url => $RELAY_URL, grant_kind => $GRANT_KIND) },
+        'canonical legacy grant_kind is accepted';
+    like dies { build_authoritative_relay(relay_url => $RELAY_URL, grant_kind => 14_143) },
+        qr/grant_kind\ must\ be\ 14142/mx, 'noncanonical grant_kind rejected';
     like dies { build_authoritative_relay(relay_url => $RELAY_URL, grant_kind => '0') },
-        qr/grant_kind\ must\ be\ a\ positive\ integer/mx, 'zero grant_kind rejected';
+        qr/grant_kind\ must\ be\ 14142/mx, 'zero grant_kind rejected';
     like dies { _relay(store_file => q{}) },
         qr/store_file\ must\ be\ a\ non-empty\ string/mx, 'empty store_file rejected';
     like dies { _relay(store_file => {}) }, qr/store_file\ must\ be\ a\ non-empty\ string/mx, 'ref store_file rejected';
@@ -1502,9 +1504,8 @@ subtest 'operator actions require the irc.operator role specifically' => sub {
 
 subtest 'derivation tolerates stores that return no event list' => sub {
     my $relay = build_authoritative_relay(
-        relay_url  => $RELAY_URL,
-        grant_kind => $GRANT_KIND,
-        store      => _UndefStore->new,
+        relay_url => $RELAY_URL,
+        store     => _UndefStore->new,
     );
 
     my $grant = _grant_event(

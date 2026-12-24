@@ -169,13 +169,15 @@ subtest 'delegation grants validate every field' => sub {
         'delegate pubkeys must be lowercase hex';
     is $create->(session_id => [])->{reason},      'session_id is required',          'session_id is validated';
     is $create->(expires_at => 'later')->{reason}, 'expires_at is required',          'expires_at must be digits';
-    is $create->(kind       => 0)->{reason},       'kind must be a positive integer', 'kind is validated';
+    is $create->(kind       => 0)->{reason},       'kind must be 14142',              'kind is validated';
     is $create->(created_at => undef)->{reason},   'created_at is required',          'created_at is validated';
     is $create->(nick       => q{})->{reason},     'nick must be a non-empty string', 'empty nicks are refused';
     is $create->(nick       => {})->{reason},      'nick must be a non-empty string', 'reference nicks are refused';
 
-    my $nickless = $create->(kind => 14_143);
-    is $nickless->{kind}, 14_143,                                                        'a custom kind is applied';
+    my $nickless = $create->();
+    is $nickless->{kind},                  14_142, 'grants always use the protocol kind';
+    is $create->(kind => 14_143)->{valid}, 0,      'noncanonical kinds are refused';
+    is $create->(kind => 14_142)->{kind},  14_142, 'canonical legacy kind is accepted';
     is scalar(grep { ref($_) eq 'ARRAY' && $_->[0] eq 'nick' } @{$nickless->{tags}}), 0, 'nick tags are optional';
     ok $create->()->{id}, 'the default grant signs';
 
@@ -198,8 +200,18 @@ subtest 'delegation grants validate every field' => sub {
         'recovered grant cannot match a freshly issued session identifier';
     is $verify->(assignment_id => 'e' x 64)->{activation},
         {assignment_id => 'e' x 64, grant_id => $grant->{id}}, 'activation binds an exact grant ID';
-    is $verify->(event => [])->{reason},    'event must be an object',                    'events must be hashes';
-    is $verify->(kind => 14_143)->{reason}, 'delegation event uses the wrong event kind', 'kind mismatches are refused';
+    is $verify->(event => [])->{reason},     'event must be an object',                    'events must be hashes';
+    is $verify->(kind  => 14_143)->{reason}, 'delegation event uses the wrong event kind', 'kind overrides are refused';
+    ok $verify->(kind  => 14_142)->{valid}, 'canonical legacy kind is accepted';
+    my $foreign_kind = $key->create_event_hash(
+        kind       => 14_143,
+        created_at => $grant->{created_at},
+        content    => $grant->{content},
+        tags       => $grant->{tags},
+    );
+    is $verify->(event => $foreign_kind)->{reason}, 'delegation event uses the wrong event kind',
+        'a signed noncanonical event is refused';
+    is $verify->(event => $foreign_kind, kind => 14_143)->{valid}, 0, 'an override cannot permit a foreign kind';
     is $verify->(authority_pubkey => 'e' x 64)->{reason},
         'delegation event pubkey does not match the authenticated user', 'foreign signers are refused';
     is $verify->(relay_url => 'ws://other:1')->{reason},
@@ -276,7 +288,6 @@ subtest 'delegated action checks are reusable outside hosted IRC channels' => su
             event        => $action,
             actor_pubkey => $user->pubkey_hex,
             relay_url    => $relay_url,
-            grant_kind   => 14_142,
             now          => 1_999,
             %override,
         );
@@ -315,9 +326,14 @@ subtest 'delegated action checks are reusable outside hosted IRC channels' => su
     is $check->(%past, now => 1_998)->{valid}, 0, 'future acceptance evidence is unusable';
     my $boundary_action = Overnet::Core::Nostr->event_from_wire(
         $delegate->create_event_hash(kind => 1, created_at => 2_000, content => q{}, tags => []));
-    is $check->(event        => $boundary_action)->{valid},           0, 'event time at expiry is also rejected';
-    is $check->(grant        => undef)->{valid},                      0, 'a missing grant is refused';
-    is $check->(grant_kind   => 1)->{valid},                          0, 'the configured grant kind is enforced';
+    is $check->(event      => $boundary_action)->{valid}, 0, 'event time at expiry is also rejected';
+    is $check->(grant      => undef)->{valid},            0, 'a missing grant is refused';
+    is $check->(grant_kind => 14_142)->{valid},           1, 'canonical legacy kind is accepted';
+    is $check->(grant_kind => 1)->{valid},                0, 'noncanonical kind override is refused';
+    is $check->(grant      => $grant_for->(kind => 1))->{reason}, 'delegation grant uses the wrong event kind',
+        'a signed noncanonical grant is refused without an expected-kind argument';
+    is $check->(grant => $grant_for->(kind => 1), grant_kind => 1)->{valid}, 0,
+        'an override cannot permit a noncanonical grant';
     is $check->(actor_pubkey => $delegate->pubkey_hex)->{valid},      0, 'a different acting user is refused';
     is $check->(relay_url    => 'wss://other.example.test')->{valid}, 0, 'a different authority endpoint is refused';
     my $wrong_signer = Overnet::Core::Nostr->event_from_wire(

@@ -1307,7 +1307,12 @@ sub _delegation_event_for_artifact {
 
 sub _validated_delegation_tags {
     my (%args) = @_;
-    if (!(defined($args{params}{kind}) && $args{params}{kind} == 14_142)) {
+    if (
+        !(
+            defined($args{params}{kind})
+            && $args{params}{kind} == Overnet::Authority::Delegation::delegation_grant_kind()
+        )
+    ) {
         return (undef, ['protocol.invalid_params', 'session.delegate requires kind 14142 nostr.event artifact']);
     }
     my %tags  = _first_tag_values($args{params}{tags});

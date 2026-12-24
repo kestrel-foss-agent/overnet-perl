@@ -1,6 +1,7 @@
 package Overnet::Auth::Exchange;
 
 use strictures 2;
+use Overnet::Authority::Delegation ();
 
 our $VERSION = '0.001';
 
@@ -42,7 +43,9 @@ sub delegation_request {
             {
                 type   => 'nostr.event',
                 params => {
-                    kind => defined($args{grant_kind}) ? $args{grant_kind} : 14_142,
+                    kind => defined($args{grant_kind})
+                    ? $args{grant_kind}
+                    : Overnet::Authority::Delegation::delegation_grant_kind(),
                     tags => \@tags,
                 },
             },

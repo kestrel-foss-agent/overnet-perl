@@ -8,11 +8,12 @@ use Getopt::Long   qw(GetOptions);
 use JSON           ();
 
 use Overnet::Authority::HostedChannel::Relay qw(build_authoritative_relay);
+use Overnet::Authority::Delegation           ();
 
 my %opt = (
     host               => '127.0.0.1',
     port               => 7448,
-    grant_kind         => 14142,
+    grant_kind         => Overnet::Authority::Delegation::delegation_grant_kind(),
     relay_url          => undef,
     store_file         => undef,
     max_content_events => undef,
@@ -46,8 +47,8 @@ if ($help) {
 die "--host is required\n" if !defined($host) || $host eq '';
 die "--port must be a non-negative integer\n"
     if !defined($port) || $port !~ /\A\d+\z/mx;
-die "--grant-kind must be a positive integer\n"
-    if !defined($opt{grant_kind}) || $opt{grant_kind} !~ /\A[1-9]\d*\z/mx;
+die "--grant-kind must be 14142\n"
+    if !defined($opt{grant_kind}) || $opt{grant_kind} != Overnet::Authority::Delegation::delegation_grant_kind();
 if (defined $opt{store_file}) {
     die "--store-file must be a non-empty string\n"
         if ref($opt{store_file}) || $opt{store_file} eq '';
@@ -79,7 +80,6 @@ if (defined $log_file) {
 
 my $relay = build_authoritative_relay(
     relay_url        => $relay_url,
-    grant_kind       => 0 + $opt{grant_kind},
     snapshot_pubkeys => \@snapshot_pubkeys,
     (defined $opt{store_file}         ? (store_file         => $opt{store_file})         : ()),
     (defined $opt{max_content_events} ? (max_content_events => $opt{max_content_events}) : ()),
@@ -121,7 +121,7 @@ if (defined $health_file) {
                         listen_host        => $host,
                         listen_port        => 0 + $port,
                         relay_url          => $relay_url,
-                        grant_kind         => 0 + $opt{grant_kind},
+                        grant_kind         => Overnet::Authority::Delegation::delegation_grant_kind(),
                         snapshot_pubkeys   => [@snapshot_pubkeys],
                         snapshot_pubkey_ct => scalar @snapshot_pubkeys,
                     },
@@ -179,7 +179,7 @@ Usage: overnet-authority-relay.pl [options]
   --host HOST
   --port PORT
   --relay-url URL
-  --grant-kind KIND
+  --grant-kind 14142         legacy option; fixed protocol kind
   --store-file PATH
   --max-content-events N     evict older ordinary content above N events (opt-in)
                              retain group state, snapshots and grants separately
