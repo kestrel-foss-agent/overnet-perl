@@ -5,104 +5,104 @@ use strictures 2;
 our $VERSION = '0.001';
 
 sub authentication_request {
-  my ($class, %args) = @_;
-  return {
-    scope     => $args{scope},
-    action    => 'session.authenticate',
-    challenge => {type => 'opaque', value => $args{challenge},},
-    artifacts => [
-      {
-        type   => 'nostr.event',
-        params => {
-          kind => 22_242,
-          tags => [[relay => $args{scope}], [challenge => $args{challenge}],],
-        },
-      },
-    ],
-  };
+    my ($class, %args) = @_;
+    return {
+        scope     => $args{scope},
+        action    => 'session.authenticate',
+        challenge => {type => 'opaque', value => $args{challenge},},
+        artifacts => [
+            {
+                type   => 'nostr.event',
+                params => {
+                    kind => 22_242,
+                    tags => [[relay => $args{scope}], [challenge => $args{challenge}],],
+                },
+            },
+        ],
+    };
 }
 
 sub delegation_request {
-  my ($class, %args) = @_;
-  my @tags = (
-    [relay      => $args{relay_url}],
-    [server     => $args{scope}],
-    [delegate   => $args{delegate_pubkey}],
-    [session    => $args{session_id}],
-    [expires_at => defined($args{expires_at}) ? q{} . $args{expires_at} : undef],
-  );
-  if (_nonempty_scalar($args{nick})) {
-    push @tags, [nick => $args{nick}];
-  }
+    my ($class, %args) = @_;
+    my @tags = (
+        [relay      => $args{relay_url}],
+        [server     => $args{scope}],
+        [delegate   => $args{delegate_pubkey}],
+        [session    => $args{session_id}],
+        [expires_at => defined($args{expires_at}) ? q{} . $args{expires_at} : undef],
+    );
+    if (_nonempty_scalar($args{nick})) {
+        push @tags, [nick => $args{nick}];
+    }
 
-  return {
-    scope     => $args{scope},
-    action    => 'session.delegate',
-    artifacts => [
-      {
-        type   => 'nostr.event',
-        params => {
-          kind => defined($args{grant_kind}) ? $args{grant_kind} : 14_142,
-          tags => \@tags,
-        },
-      },
-    ],
-  };
+    return {
+        scope     => $args{scope},
+        action    => 'session.delegate',
+        artifacts => [
+            {
+                type   => 'nostr.event',
+                params => {
+                    kind => defined($args{grant_kind}) ? $args{grant_kind} : 14_142,
+                    tags => \@tags,
+                },
+            },
+        ],
+    };
 }
 
 sub challenge_payload {
-  my ($class, %args) = @_;
-  my %payload = (challenge => $args{challenge}, scope => $args{scope},);
-  if (ref($args{delegation}) eq 'HASH') {
-    for my $field (_delegation_fields()) {
-      $payload{$field} = $args{delegation}{$field};
+    my ($class, %args) = @_;
+    my %payload = (challenge => $args{challenge}, scope => $args{scope},);
+    if (ref($args{delegation}) eq 'HASH') {
+        for my $field (_delegation_fields()) {
+            $payload{$field} = $args{delegation}{$field};
+        }
     }
-  }
-  return \%payload;
+    return \%payload;
 }
 
 sub parse_challenge {
-  my ($class, $payload) = @_;
-  return if ref($payload) ne 'HASH';
-  return if !_nonempty_scalar($payload->{challenge});
-  return if !_nonempty_scalar($payload->{scope});
+    my ($class, $payload) = @_;
+    return if ref($payload) ne 'HASH';
+    return if !_nonempty_scalar($payload->{challenge});
+    return if !_nonempty_scalar($payload->{scope});
 
-  my ($required, $complete) = (0, 1);
-  my %delegation;
-  for my $field (_delegation_fields()) {
-    if (exists $payload->{$field}) {
-      $required = 1;
+    my ($required, $complete) = (0, 1);
+    my %delegation;
+    for my $field (_delegation_fields()) {
+        if (exists $payload->{$field}) {
+            $required = 1;
+        }
+        if (!_nonempty_scalar($payload->{$field})) {
+            $complete = 0;
+        }
+        $delegation{$field} = $payload->{$field};
     }
-    if (!_nonempty_scalar($payload->{$field})) {
-      $complete = 0;
-    }
-    $delegation{$field} = $payload->{$field};
-  }
 
-  return {
-    challenge           => $payload->{challenge},
-    scope               => $payload->{scope},
-    delegation_required => $required,
-    delegation          => $complete ? \%delegation : undef,
-  };
+    return {
+        challenge           => $payload->{challenge},
+        scope               => $payload->{scope},
+        delegation_required => $required,
+        delegation          => $complete ? \%delegation : undef,
+    };
 }
 
 sub response_payload {
-  my ($class, %args) = @_;
-  my %response = (auth_event => $args{auth_event},);
-  if (defined $args{delegate_event}) {
-    $response{delegate_event} = $args{delegate_event};
-  }
-  return \%response;
+    my ($class, %args) = @_;
+    my %response = (auth_event => $args{auth_event},);
+    if (defined $args{delegate_event}) {
+        $response{delegate_event} = $args{delegate_event};
+    }
+    return \%response;
 }
 
 sub _delegation_fields {
-  return qw(relay_url grant_kind delegate_pubkey session_id expires_at);
+    return qw(relay_url grant_kind delegate_pubkey session_id expires_at);
 }
 
 sub _nonempty_scalar {
-  my ($value) = @_;
-  return defined($value) && !ref($value) && length($value) ? 1 : 0;
+    my ($value) = @_;
+    return defined($value) && !ref($value) && length($value) ? 1 : 0;
 }
 
 1;

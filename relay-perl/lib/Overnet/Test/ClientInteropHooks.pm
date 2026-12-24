@@ -7,19 +7,19 @@ use Package::Stash ();
 our $VERSION = '0.001';
 
 BEGIN {
-  my $fixed_challenge = $ENV{OVERNET_FIXED_AUTH_CHALLENGE};
-  if (defined($fixed_challenge) && !ref($fixed_challenge) && length($fixed_challenge)) {
-    require Overnet::Program::IRC::Server;
+    my $fixed_challenge = $ENV{OVERNET_FIXED_AUTH_CHALLENGE};
+    if (defined($fixed_challenge) && !ref($fixed_challenge) && length($fixed_challenge)) {
+        require Overnet::Program::IRC::Server;
 
-    my $stash = Package::Stash->new('Overnet::Program::IRC::Server');
-    $stash->remove_symbol('&_generate_authoritative_auth_challenge');
-    $stash->add_symbol(
-      '&_generate_authoritative_auth_challenge',
-      sub {
-        return $fixed_challenge;
-      }
-    );
-  }
+        my $stash = Package::Stash->new('Overnet::Program::IRC::Server');
+        $stash->remove_symbol('&_generate_authoritative_auth_challenge');
+        $stash->add_symbol(
+            '&_generate_authoritative_auth_challenge',
+            sub {
+                return $fixed_challenge;
+            }
+        );
+    }
 }
 
 1;

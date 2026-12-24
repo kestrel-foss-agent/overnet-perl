@@ -4,102 +4,102 @@ use strictures 2;
 use Moo::Role;
 
 sub _non_empty_scalar {
-  my ($value) = @_;
+    my ($value) = @_;
 
-  if (!defined $value) {
-    return 0;
-  }
-  if (ref($value)) {
-    return 0;
-  }
-  if (!length $value) {
-    return 0;
-  }
+    if (!defined $value) {
+        return 0;
+    }
+    if (ref($value)) {
+        return 0;
+    }
+    if (!length $value) {
+        return 0;
+    }
 
-  return 1;
+    return 1;
 }
 
 sub _valid_non_empty_scalar_array {
-  my ($values) = @_;
+    my ($values) = @_;
 
-  if (ref($values) ne 'ARRAY') {
-    return 0;
-  }
-
-  for my $value (@{$values}) {
-    if (!_non_empty_scalar($value)) {
-      return 0;
+    if (ref($values) ne 'ARRAY') {
+        return 0;
     }
-  }
 
-  return 1;
+    for my $value (@{$values}) {
+        if (!_non_empty_scalar($value)) {
+            return 0;
+        }
+    }
+
+    return 1;
 }
 
 sub _valid_hex_pubkey {
-  my ($value) = @_;
+    my ($value) = @_;
 
-  if (defined($value) && !ref($value) && $value =~ /\A[0-9a-f]{64}\z/msx) {
-    return 1;
-  }
+    if (defined($value) && !ref($value) && $value =~ /\A[0-9a-f]{64}\z/msx) {
+        return 1;
+    }
 
-  return 0;
+    return 0;
 }
 
 sub _positive_integer_string {
-  my ($value) = @_;
+    my ($value) = @_;
 
-  if (defined($value) && !ref($value) && $value =~ /\A[1-9][0-9]*\z/msx) {
-    return 1;
-  }
+    if (defined($value) && !ref($value) && $value =~ /\A[1-9][0-9]*\z/msx) {
+        return 1;
+    }
 
-  return 0;
+    return 0;
 }
 
 sub _non_negative_integer {
-  my ($value) = @_;
+    my ($value) = @_;
 
-  if (defined($value) && !ref($value) && $value =~ /\A[0-9]+\z/msx) {
-    return 1;
-  }
+    if (defined($value) && !ref($value) && $value =~ /\A[0-9]+\z/msx) {
+        return 1;
+    }
 
-  return 0;
+    return 0;
 }
 
 sub _is_channel_target {
-  my ($target) = @_;
+    my ($target) = @_;
 
-  if (defined $target && $target =~ /\A[#&]/msx) {
-    return 1;
-  }
+    if (defined $target && $target =~ /\A[#&]/msx) {
+        return 1;
+    }
 
-  return 0;
+    return 0;
 }
 
 sub _channel_has_mode {
-  my ($channel_modes, $mode_letter) = @_;
-  my $mode_pattern = qr/\+[^ ]*\Q$mode_letter\E/msx;
+    my ($channel_modes, $mode_letter) = @_;
+    my $mode_pattern = qr/\+[^ ]*\Q$mode_letter\E/msx;
 
-  if (($channel_modes || q{}) =~ $mode_pattern) {
-    return 1;
-  }
+    if (($channel_modes || q{}) =~ $mode_pattern) {
+        return 1;
+    }
 
-  return 0;
+    return 0;
 }
 
 sub _session_config_from_args {
-  my ($session_config) = @_;
-  if (ref($session_config) eq 'HASH') {
-    return $session_config;
-  }
-  return {};
+    my ($session_config) = @_;
+    if (ref($session_config) eq 'HASH') {
+        return $session_config;
+    }
+    return {};
 }
 
 sub _error {
-  my ($reason) = @_;
-  return {
-    valid  => 0,
-    reason => $reason,
-  };
+    my ($reason) = @_;
+    return {
+        valid  => 0,
+        reason => $reason,
+    };
 }
 
 no Moo::Role;

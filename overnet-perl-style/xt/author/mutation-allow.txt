@@ -5,8 +5,8 @@
 # are the Word 'my', an '=' operator, a '%args' Symbol, or a '@_' Magic token, and
 # none of which can displace the leading 'my' from index 0. Every discriminating
 # check is therefore unchanged, so no input can distinguish this mutant.
--      return $token->isa('PPI::Token') || !_is_insignificant($token);
-+      return $token->isa('PPI::Token') && !_is_insignificant($token);
+-            return $token->isa('PPI::Token') || !_is_insignificant($token);
++            return $token->isa('PPI::Token') && !_is_insignificant($token);
 
 # Equivalent: the RHS slice only matters after %args is confirmed present in the LHS,
 # which means the statement is a `my (... %args ...) = <rhs>` declaration. The token at
@@ -15,5 +15,5 @@
 # '@_' Magic token. The mutant's RHS is a strict superset that only ever adds that
 # non-@_ token plus the '=' operator, so the `any { Magic && '@_' }` result is identical
 # for every reachable input.
--  my @rhs_tokens = @tokens[$assignment_index - 1 .. $#tokens];
-+  my @rhs_tokens = @tokens[$assignment_index + 1 .. $#tokens];
+-    my @rhs_tokens = @tokens[$assignment_index - 1 .. $#tokens];
++    my @rhs_tokens = @tokens[$assignment_index + 1 .. $#tokens];

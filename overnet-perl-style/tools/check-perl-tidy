@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Check (or apply) the shared Perl::Tidy profile to tracked Perl files."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+PERL_SUFFIXES = {".pm", ".pl", ".t", ".PL", ".perl", ".psgi"}
+PERL_NAMES = {"cpanfile", "Makefile.PL", "Build.PL"}
+PERL_SHEBANG = re.compile(
+    rb"^#!\s*(?:\S*/)?(?:env\s+(?:-S\s+)?)?perl[0-9.]*(?:\s|$)"
+)
+
+
+def tracked_perl(repo):
+    paths = subprocess.check_output(["git", "-C", str(repo), "ls-files", "-z"])
+    for raw in paths.split(b"\0"):
+        if not raw:
+            continue
+        path = repo / os.fsdecode(raw)
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.suffix in PERL_SUFFIXES or path.name in PERL_NAMES:
+            yield path
+        else:
+            with path.open("rb") as handle:
+                if PERL_SHEBANG.match(handle.readline(512)):
+                    yield path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--write", action="store_true", help="apply formatting instead of checking")
+    args = parser.parse_args()
+    repo, profile = args.repo.resolve(), args.profile.resolve()
+    if not profile.is_file():
+        parser.error(f"missing profile: {profile}")
+
+    checked = changed = errors = 0
+    for path in tracked_perl(repo):
+        checked += 1
+        before = path.read_bytes()
+        result = subprocess.run(
+            ["perltidy", f"-pro={profile}", "-st", "-se"],
+            input=before,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if result.returncode:
+            print(f"Perl::Tidy failed: {path.relative_to(repo)}", file=sys.stderr)
+            sys.stderr.buffer.write(result.stderr)
+            errors += 1
+        elif before != result.stdout:
+            changed += 1
+            if args.write:
+                path.write_bytes(result.stdout)
+            else:
+                print(f"Not tidy: {path.relative_to(repo)}")
+
+    print(f"Perl files: {checked}; {'formatted' if args.write else 'not tidy'}: {changed}; errors: {errors}")
+    return int(bool(errors or (changed and not args.write)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

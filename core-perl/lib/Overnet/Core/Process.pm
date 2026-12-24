@@ -10,95 +10,95 @@ use List::Util qw(any);
 our $VERSION = '0.001';
 
 sub run {
-  my ($class, %args) = @_;
-  my ($argv, $stdout, $stderr, $stdin, $env, $timeout) = _validate(\%args);
-  my $result = {
-    stdout    => q{},
-    stderr    => q{},
-    status    => undef,
-    exit_code => undef,
-    signal    => undef,
-    error     => undef,
-    timed_out => 0,
-  };
+    my ($class, %args) = @_;
+    my ($argv, $stdout, $stderr, $stdin, $env, $timeout) = _validate(\%args);
+    my $result = {
+        stdout    => q{},
+        stderr    => q{},
+        status    => undef,
+        exit_code => undef,
+        signal    => undef,
+        error     => undef,
+        timed_out => 0,
+    };
 
-  my @redirect;
-  my $null = File::Spec->devnull;
-  if ($stdin eq 'discard') {
-    push @redirect, '<', $null;
-  }
-  if ($stdout eq 'capture') {
-    push @redirect, '>', \$result->{stdout};
-  } elsif ($stdout eq 'discard') {
-    push @redirect, '>', $null;
-  }
-  if ($stderr eq 'capture') {
-    push @redirect, '2>', \$result->{stderr};
-  } elsif ($stderr eq 'discard') {
-    push @redirect, '2>', $null;
-  } elsif ($stderr eq 'merge') {
-    push @redirect, '2>&1';
-  }
+    my @redirect;
+    my $null = File::Spec->devnull;
+    if ($stdin eq 'discard') {
+        push @redirect, '<', $null;
+    }
+    if ($stdout eq 'capture') {
+        push @redirect, '>', \$result->{stdout};
+    } elsif ($stdout eq 'discard') {
+        push @redirect, '>', $null;
+    }
+    if ($stderr eq 'capture') {
+        push @redirect, '2>', \$result->{stderr};
+    } elsif ($stderr eq 'discard') {
+        push @redirect, '2>', $null;
+    } elsif ($stderr eq 'merge') {
+        push @redirect, '2>&1';
+    }
 
-  my $timer = defined $timeout ? IPC::Run::timeout($timeout) : undef;
+    my $timer = defined $timeout ? IPC::Run::timeout($timeout) : undef;
 
-  # IPC::Run's debug mode can expose captured data, including signing keys.
-  local %ENV = (%ENV, %{$env}, IPCRUNDEBUG => 'none');
-  my $harness;
-  my $stage   = 'chdir';
-  my $started = eval {
-    my $directory = defined $args{cwd} ? pushd($args{cwd}) : undef;
-    $stage = 'exec';
-    IPC::Run::clearcache();    # cwd and PATH may have changed since the last run
-    $harness = IPC::Run::start($argv, @redirect, ($timer ? ($timer) : ()));
-    1;
-  };
-  if (!$started) {
-    $result->{error} = "$stage: unable to start command";
+    # IPC::Run's debug mode can expose captured data, including signing keys.
+    local %ENV = (%ENV, %{$env}, IPCRUNDEBUG => 'none');
+    my $harness;
+    my $stage   = 'chdir';
+    my $started = eval {
+        my $directory = defined $args{cwd} ? pushd($args{cwd}) : undef;
+        $stage = 'exec';
+        IPC::Run::clearcache();    # cwd and PATH may have changed since the last run
+        $harness = IPC::Run::start($argv, @redirect, ($timer ? ($timer) : ()));
+        1;
+    };
+    if (!$started) {
+        $result->{error} = "$stage: unable to start command";
+        return $result;
+    }
+
+    my $finished = eval { $harness->finish; 1 };
+    if (!$finished) {
+        $result->{timed_out} = $timer && $timer->is_expired ? 1 : 0;
+        if (!$result->{timed_out}) {
+            $result->{error} = 'wait: unable to complete command';
+        }
+
+        # A failed finish leaves the harness responsible for reaping the child.
+        my $cleaned = eval { $harness->kill_kill(grace => 2); 1 };
+        if (!$cleaned) {
+            $result->{error} = 'wait: unable to terminate command';
+            return $result;
+        }
+    }
+
+    my $status = $harness->full_result(0);
+    $result->{status}    = $status;
+    $result->{signal}    = $status & 127;
+    $result->{exit_code} = $result->{signal} ? undef : $status >> 8;
     return $result;
-  }
-
-  my $finished = eval { $harness->finish; 1 };
-  if (!$finished) {
-    $result->{timed_out} = $timer && $timer->is_expired ? 1 : 0;
-    if (!$result->{timed_out}) {
-      $result->{error} = 'wait: unable to complete command';
-    }
-
-    # A failed finish leaves the harness responsible for reaping the child.
-    my $cleaned = eval { $harness->kill_kill(grace => 2); 1 };
-    if (!$cleaned) {
-      $result->{error} = 'wait: unable to terminate command';
-      return $result;
-    }
-  }
-
-  my $status = $harness->full_result(0);
-  $result->{status}    = $status;
-  $result->{signal}    = $status & 127;
-  $result->{exit_code} = $result->{signal} ? undef : $status >> 8;
-  return $result;
 }
 
 sub _validate {
-  my ($args) = @_;
-  my $argv = $args->{argv};
-  croak "argv must be a non-empty array of strings\n"
-    if ref($argv) ne 'ARRAY' || !@{$argv} || any { !defined || ref || /\0/mxs } @{$argv};
-  croak "executable must not be empty\n" if !length $argv->[0];
-  my $stdout = $args->{stdout} // 'capture';
-  my $stderr = $args->{stderr} // 'inherit';
-  my $stdin  = $args->{stdin}  // 'inherit';
-  croak "invalid stdout mode\n" if !any { $stdout eq $_ } qw(capture inherit discard);
-  croak "invalid stderr mode\n" if !any { $stderr eq $_ } qw(capture inherit discard merge);
-  croak "invalid stdin mode\n"  if !any { $stdin eq $_ } qw(inherit discard);
-  my $env = $args->{env} // {};
-  croak "env must be a hash reference\n" if ref($env) ne 'HASH';
-  my $timeout = $args->{timeout};
-  croak "timeout must be a positive number\n"
-    if defined($timeout) && (ref($timeout) || $timeout !~ /\A(?:\d+(?:\.\d*)?|\.\d+)\z/mxs || $timeout <= 0);
+    my ($args) = @_;
+    my $argv = $args->{argv};
+    croak "argv must be a non-empty array of strings\n"
+        if ref($argv) ne 'ARRAY' || !@{$argv} || any { !defined || ref || /\0/mxs } @{$argv};
+    croak "executable must not be empty\n" if !length $argv->[0];
+    my $stdout = $args->{stdout} // 'capture';
+    my $stderr = $args->{stderr} // 'inherit';
+    my $stdin  = $args->{stdin}  // 'inherit';
+    croak "invalid stdout mode\n" if !any { $stdout eq $_ } qw(capture inherit discard);
+    croak "invalid stderr mode\n" if !any { $stderr eq $_ } qw(capture inherit discard merge);
+    croak "invalid stdin mode\n"  if !any { $stdin eq $_ } qw(inherit discard);
+    my $env = $args->{env} // {};
+    croak "env must be a hash reference\n" if ref($env) ne 'HASH';
+    my $timeout = $args->{timeout};
+    croak "timeout must be a positive number\n"
+        if defined($timeout) && (ref($timeout) || $timeout !~ /\A(?:\d+(?:\.\d*)?|\.\d+)\z/mxs || $timeout <= 0);
 
-  return ($argv, $stdout, $stderr, $stdin, $env, $timeout);
+    return ($argv, $stdout, $stderr, $stdin, $env, $timeout);
 }
 
 1;

@@ -15,29 +15,29 @@ sub default_themes   { return qw(overnet bugs) }
 sub applies_to       { return qw(PPI::Statement::Sub PPI::Token::Symbol) }
 
 sub violates {
-  my ($self, $element, undef) = @_;
+    my ($self, $element, undef) = @_;
 
-  return if !_defines_new_constructor($element);
+    return if !_defines_new_constructor($element);
 
-  return $self->violation($DESC, $EXPL, $element);
+    return $self->violation($DESC, $EXPL, $element);
 }
 
 sub _defines_new_constructor {
-  my ($element) = @_;
+    my ($element) = @_;
 
-  if ($element->isa('PPI::Statement::Sub')) {
-    my $name = $element->name;
-    return defined $name && $name =~ /(?:\A|::)new\z/smx ? 1 : 0;
-  }
+    if ($element->isa('PPI::Statement::Sub')) {
+        my $name = $element->name;
+        return defined $name && $name =~ /(?:\A|::)new\z/smx ? 1 : 0;
+    }
 
-  return 0 if $element->content !~ /\A\*(?:[^:]+::)*new\z/smx;
-  return _next_significant_content($element) eq q{=} ? 1 : 0;
+    return 0 if $element->content !~ /\A\*(?:[^:]+::)*new\z/smx;
+    return _next_significant_content($element) eq q{=} ? 1 : 0;
 }
 
 sub _next_significant_content {
-  my ($element) = @_;
-  my $next = $element->snext_sibling;
-  return ref($next) ? $next->content : q{};
+    my ($element) = @_;
+    my $next = $element->snext_sibling;
+    return ref($next) ? $next->content : q{};
 }
 
 1;

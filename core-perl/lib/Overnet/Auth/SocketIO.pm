@@ -7,35 +7,35 @@ use English qw(-no_match_vars);
 our $VERSION = '0.001';
 
 sub write_all {
-  my ($class, %args) = @_;
-  my $socket = $args{socket};
-  my $bytes  = defined($args{bytes}) ? $args{bytes} : q{};
-  my $target = $args{target} || 'socket';
-  my $writer = $args{writer} || \&_syswrite;
-  my $offset = 0;
+    my ($class, %args) = @_;
+    my $socket = $args{socket};
+    my $bytes  = defined($args{bytes}) ? $args{bytes} : q{};
+    my $target = $args{target} || 'socket';
+    my $writer = $args{writer} || \&_syswrite;
+    my $offset = 0;
 
-  while ($offset < length($bytes)) {
-    my $written = $writer->(
-      socket => $socket,
-      bytes  => $bytes,
-      length => length($bytes) - $offset,
-      offset => $offset,
-    );
-    if (!(defined $written)) {
-      croak "write to $target failed: $OS_ERROR";
+    while ($offset < length($bytes)) {
+        my $written = $writer->(
+            socket => $socket,
+            bytes  => $bytes,
+            length => length($bytes) - $offset,
+            offset => $offset,
+        );
+        if (!(defined $written)) {
+            croak "write to $target failed: $OS_ERROR";
+        }
+        if ($written == 0) {
+            croak "zero-byte write to $target";
+        }
+        $offset += $written;
     }
-    if ($written == 0) {
-      croak "zero-byte write to $target";
-    }
-    $offset += $written;
-  }
 
-  return 1;
+    return 1;
 }
 
 sub _syswrite {
-  my (%args) = @_;
-  return syswrite($args{socket}, $args{bytes}, $args{length}, $args{offset});
+    my (%args) = @_;
+    return syswrite($args{socket}, $args{bytes}, $args{length}, $args{offset});
 }
 
 1;

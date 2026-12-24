@@ -18,70 +18,70 @@ has protocol        => (is => 'ro', reader => '_protocol');
 no Moo;
 
 sub BUILDARGS {
-  my ($class, @args) = @_;
-  my %args = _constructor_args_hash(@args);
-  if (!(blessed($args{agent}) && $args{agent}->can('dispatch'))) {
-    croak "agent is required\n";
-  }
+    my ($class, @args) = @_;
+    my %args = _constructor_args_hash(@args);
+    if (!(blessed($args{agent}) && $args{agent}->can('dispatch'))) {
+        croak "agent is required\n";
+    }
 
-  return {
-    agent           => $args{agent},
-    caller_resolver => $args{caller_resolver},
-    protocol        => $args{protocol} || Overnet::Program::Protocol->new,
-  };
+    return {
+        agent           => $args{agent},
+        caller_resolver => $args{caller_resolver},
+        protocol        => $args{protocol} || Overnet::Program::Protocol->new,
+    };
 }
 
 sub _constructor_args_hash {
-  my (@args) = @_;
-  return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
-  return @args       if @args % 2 == 0;
-  die "constructor arguments must be a hash or hash reference\n";
+    my (@args) = @_;
+    return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
+    return @args       if @args % 2 == 0;
+    die "constructor arguments must be a hash or hash reference\n";
 }
 
 sub serve_socket {
-  my ($self, $socket) = @_;
-  if (!($socket)) {
-    croak "socket is required\n";
-  }
-
-  my $caller = ref($self->{caller_resolver}) eq 'CODE' ? $self->{caller_resolver}->($socket) : {};
-  my $reader = Overnet::Program::Protocol->new(max_frame_size => $self->{protocol}->max_frame_size,);
-
-  while (1) {
-    my $chunk = q{};
-    my $read  = sysread($socket, $chunk, 4096);
-    if (!(defined $read)) {
-      croak "read from auth-agent socket failed: $OS_ERROR";
-    }
-    if ($read == 0) {
-      last;
+    my ($self, $socket) = @_;
+    if (!($socket)) {
+        croak "socket is required\n";
     }
 
-    my $messages = $reader->feed($chunk);
-    for my $message (@{$messages}) {
-      croak "auth-agent expects a request\n" if ($message->{type} || q{}) ne 'request';
-      my ($valid, $code, $reason) = $reader->validate_message($message);
+    my $caller = ref($self->{caller_resolver}) eq 'CODE' ? $self->{caller_resolver}->($socket) : {};
+    my $reader = Overnet::Program::Protocol->new(max_frame_size => $self->{protocol}->max_frame_size,);
 
-      # Auth defines its own method family; all shared envelope checks still apply.
-      croak "$code: $reason\n" if !$valid && $code ne 'protocol.unknown_method';
-      my $response = $self->{agent}->dispatch($message, caller => $caller);
-      my $frame    = $self->{protocol}->encode_message($response);
-      _write_all($socket, $frame);
-      return 1;
+    while (1) {
+        my $chunk = q{};
+        my $read  = sysread($socket, $chunk, 4096);
+        if (!(defined $read)) {
+            croak "read from auth-agent socket failed: $OS_ERROR";
+        }
+        if ($read == 0) {
+            last;
+        }
+
+        my $messages = $reader->feed($chunk);
+        for my $message (@{$messages}) {
+            croak "auth-agent expects a request\n" if ($message->{type} || q{}) ne 'request';
+            my ($valid, $code, $reason) = $reader->validate_message($message);
+
+            # Auth defines its own method family; all shared envelope checks still apply.
+            croak "$code: $reason\n" if !$valid && $code ne 'protocol.unknown_method';
+            my $response = $self->{agent}->dispatch($message, caller => $caller);
+            my $frame    = $self->{protocol}->encode_message($response);
+            _write_all($socket, $frame);
+            return 1;
+        }
     }
-  }
 
-  $reader->finish;
-  return 1;
+    $reader->finish;
+    return 1;
 }
 
 sub _write_all {
-  my ($socket, $bytes) = @_;
-  return Overnet::Auth::SocketIO->write_all(
-    socket => $socket,
-    bytes  => $bytes,
-    target => 'auth-agent socket',
-  );
+    my ($socket, $bytes) = @_;
+    return Overnet::Auth::SocketIO->write_all(
+        socket => $socket,
+        bytes  => $bytes,
+        target => 'auth-agent socket',
+    );
 }
 
 1;

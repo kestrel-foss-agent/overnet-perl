@@ -2,8 +2,8 @@ package PODPilot::Notice;
 use v5.40;
 
 sub title ($text) {
-  die "title must not be empty\n" if !length $text;
-  return "Notice: $text";
+    die "title must not be empty\n" if !length $text;
+    return "Notice: $text";
 }
 
 1;

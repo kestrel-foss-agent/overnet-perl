@@ -5,18 +5,18 @@
 # Numeric no-op: `$as_of + 0` and `$as_of - 0` both numify $as_of to the same
 # value (subtracting zero equals adding zero). The result is stored as a numeric
 # field, so no input can distinguish them.
--            as_of   => $as_of - 0,
-+            as_of   => $as_of + 0,
+-                        as_of   => $as_of - 0,
++                        as_of   => $as_of + 0,
 
 # Numeric no-op: `$context->{created_at} + 0` vs `- 0` both numify created_at to
 # the identical value; there is no negation.
--    created_at => $context->{created_at} - 0,
-+    created_at => $context->{created_at} + 0,
+-        created_at => $context->{created_at} - 0,
++        created_at => $context->{created_at} + 0,
 
 # Numeric no-op: `$context->{created_at} + 0` vs `- 0` both numify created_at to
 # the identical value; there is no negation.
--      created_at         => $context->{created_at} - 0,
-+      created_at         => $context->{created_at} + 0,
+-            created_at         => $context->{created_at} - 0,
++            created_at         => $context->{created_at} + 0,
 
 # `@{$tag}[2 .. $last_index]` slices the role elements of a p tag. Enlarging the
 # upper bound past the last real index only appends undef elements. Both callers
@@ -24,8 +24,8 @@
 # _sorted_roles, which drops every value failing _non_empty_scalar (undef
 # included). The extra trailing undef(s) are always filtered out, so no input
 # distinguishes `- 1` from `+ 1`.
--    my $last_index = scalar(@{$tag}) + 1;
-+    my $last_index = scalar(@{$tag}) - 1;
+-        my $last_index = scalar(@{$tag}) + 1;
++        my $last_index = scalar(@{$tag}) - 1;
 
 # `$parsed` is a hashref in every reachable state: it is initialised to {} and is
 # only reassigned from Net::Nostr::Group->metadata_from_event, which always
@@ -34,8 +34,8 @@
 # initial {}. Therefore `ref($parsed) ne 'HASH'` is always false, and both
 # `!$parse_ok || false` and `!$parse_ok && false` only ever guard a reset of an
 # already-{} value. No input distinguishes || from &&.
--  if (!$parse_ok && ref($parsed) ne 'HASH') {
-+  if (!$parse_ok || ref($parsed) ne 'HASH') {
+-    if (!$parse_ok && ref($parsed) ne 'HASH') {
++    if (!$parse_ok || ref($parsed) ne 'HASH') {
 
 # The mutated first clause `$kind == 39_000 && $kind == 39_001` is always false,
 # so kinds 39_000 and 39_001 return semantic phase 4 instead of 3. Phase is used
@@ -54,8 +54,8 @@
 # absent). `||=` and `//=` differ only for a defined-but-falsy scalar (0 or ''),
 # which never occurs here; undef and truthy arrayrefs behave identically under
 # both operators.
--  $roles //= [];
-+  $roles ||= [];
+-    $roles //= [];
++    $roles ||= [];
 
 # _nip29_group_ref_pubkey_from_event only supplies the group-ref pubkey. This
 # variant differs from ORIG only when the event group id is defined and differs
@@ -65,23 +65,23 @@
 # group ref becomes observable. In every successful derivation the event group id
 # equals the bound group id (both defined and equal), for which ORIG and this
 # mutant return the pubkey identically. No reachable input distinguishes them.
--  if (!(defined($event_group_id) || defined($group_id) && $event_group_id eq $group_id)) {
-+  if (!(defined($event_group_id) && defined($group_id) && $event_group_id eq $group_id)) {
+-    if (!(defined($event_group_id) || defined($group_id) && $event_group_id eq $group_id)) {
++    if (!(defined($event_group_id) && defined($group_id) && $event_group_id eq $group_id)) {
 
 # Same reasoning as the previous entry: the group-id mismatch that would
 # distinguish this mutant from ORIG always aborts the derivation with an
 # 'authoritative event group mismatch' error before the group ref is observable,
 # and the matching case is identical for both. No reachable input distinguishes
 # `&& ... ||` from `&& ... &&`.
--  if (!(defined($event_group_id) && defined($group_id) || $event_group_id eq $group_id)) {
-+  if (!(defined($event_group_id) && defined($group_id) && $event_group_id eq $group_id)) {
+-    if (!(defined($event_group_id) && defined($group_id) || $event_group_id eq $group_id)) {
++    if (!(defined($event_group_id) && defined($group_id) && $event_group_id eq $group_id)) {
 
 # Numeric no-op: `$args{created_at} + 0` vs `- 0` both numify created_at to the
 # identical value (subtracting zero equals adding zero); there is no negation.
 # This is the $args{created_at} spelling of the same idiom used across the
 # event-hash builders.
--    created_at => $args{created_at} - 0,
-+    created_at => $args{created_at} + 0,
+-        created_at => $args{created_at} - 0,
++        created_at => $args{created_at} + 0,
 
 # _authority_ordering_from_event runs over the tags of a validated
 # Net::Nostr::Event (built at the top of _sorted_authoritative_group_events),
@@ -102,8 +102,8 @@
 # empty tag `[]`, and there both behave as a no-op: ORIG returns early, while MUT
 # falls through to `$handler_for{$tag->[0]}` with $tag->[0] undef, finds no
 # handler, and returns without touching the metadata. No input distinguishes them.
--  if (ref($tag) ne 'ARRAY' && !@{$tag}) {
-+  if (ref($tag) ne 'ARRAY' || !@{$tag}) {
+-    if (ref($tag) ne 'ARRAY' && !@{$tag}) {
++    if (ref($tag) ne 'ARRAY' || !@{$tag}) {
 
 # Semantic phase only breaks ties among authoritative events sharing a created_at
 # once the authority-sequence tiebreak yields nothing. Every mutation below moves
@@ -173,15 +173,15 @@
 # perfectly correlated: both true together or both false together. When two
 # operands are always equal, `A && B`, `A`, `B`, and `A || B` all yield the same
 # value, so no reachable input distinguishes `&&` from `||`.
--  if (defined($args->{actor_pubkey}) || ref($view->{admission}) eq 'HASH') {
-+  if (defined($args->{actor_pubkey}) && ref($view->{admission}) eq 'HASH') {
+-    if (defined($args->{actor_pubkey}) || ref($view->{admission}) eq 'HASH') {
++    if (defined($args->{actor_pubkey}) && ref($view->{admission}) eq 'HASH') {
 
 # Numeric no-op: `$args->{created_at} + 0` vs `- 0` both numify created_at to the
 # identical value (subtracting zero equals adding zero); there is no negation.
-# This is the six-space-indented `$args->{created_at}` spelling used by the
+# This is the twelve-space-indented `$args->{created_at}` spelling used by the
 # non-authoritative event-hash builders.
--      created_at => $args->{created_at} - 0,
-+      created_at => $args->{created_at} + 0,
+-            created_at => $args->{created_at} - 0,
++            created_at => $args->{created_at} + 0,
 
 # Numeric no-op: `$event->created_at + 0` vs `- 0` both numify the event's
 # created_at to the identical value; there is no negation. This is the decorated
@@ -190,7 +190,7 @@
 +      $event->created_at + 0,
 
 # Numeric no-op: `$context->{created_at} + 0` vs `- 0` both numify created_at to
-# the same value (this is the 4-space, column-aligned spelling; distinct source
+# the same value (this is the 8-space, column-aligned spelling; distinct source
 # lines with identical text share one signature).
--    created_at         => $context->{created_at} - 0,
-+    created_at         => $context->{created_at} + 0,
+-        created_at         => $context->{created_at} - 0,
++        created_at         => $context->{created_at} + 0,

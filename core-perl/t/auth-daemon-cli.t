@@ -7,7 +7,7 @@ use Test::More;
 my $script = File::Spec->catfile($FindBin::Bin, '..', 'bin', 'overnet-auth-agent.pl');
 
 ok -f $script, 'auth-agent daemon script exists'
-  or BAIL_OUT('auth-agent daemon script is required');
+    or BAIL_OUT('auth-agent daemon script is required');
 
 my $syntax = system($^X, '-Ilib', '-c', $script);
 is $syntax >> 8, 0, 'auth-agent daemon script has valid syntax';

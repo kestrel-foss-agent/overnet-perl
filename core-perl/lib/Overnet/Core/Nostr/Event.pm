@@ -12,80 +12,80 @@ has event => (is => 'ro');
 no Moo;
 
 sub assert_wire_types {
-  my ($class, $input) = @_;
-  die "Nostr event must be an object\n" if ref($input) ne 'HASH';
-  for my $field (qw(kind created_at)) {
-    die "$field must be an integer\n" if !_wire_integer($input->{$field});
-  }
-  for my $field (qw(id pubkey content sig)) {
-    my $value = $input->{$field};
-    die "$field must be a string\n"
-      if !defined $value
-      || ref $value
-      || !(B::svref_2object(\$value)->FLAGS & B::SVp_POK());
-    encode('utf8', $value, FB_CROAK | LEAVE_SRC);
-  }
-  die "tags must be an array\n" if ref($input->{tags}) ne 'ARRAY';
-  for my $tag (@{$input->{tags}}) {
-    die "tags must contain arrays\n" if ref($tag) ne 'ARRAY';
-    for my $value (@{$tag}) {
-      die "tag values must be strings\n"
-        if !defined $value
-        || ref $value
-        || !(B::svref_2object(\$value)->FLAGS & B::SVp_POK());
-      encode('utf8', $value, FB_CROAK | LEAVE_SRC);
+    my ($class, $input) = @_;
+    die "Nostr event must be an object\n" if ref($input) ne 'HASH';
+    for my $field (qw(kind created_at)) {
+        die "$field must be an integer\n" if !_wire_integer($input->{$field});
     }
-  }
-  return;
+    for my $field (qw(id pubkey content sig)) {
+        my $value = $input->{$field};
+        die "$field must be a string\n"
+            if !defined $value
+            || ref $value
+            || !(B::svref_2object(\$value)->FLAGS & B::SVp_POK());
+        encode('utf8', $value, FB_CROAK | LEAVE_SRC);
+    }
+    die "tags must be an array\n" if ref($input->{tags}) ne 'ARRAY';
+    for my $tag (@{$input->{tags}}) {
+        die "tags must contain arrays\n" if ref($tag) ne 'ARRAY';
+        for my $value (@{$tag}) {
+            die "tag values must be strings\n"
+                if !defined $value
+                || ref $value
+                || !(B::svref_2object(\$value)->FLAGS & B::SVp_POK());
+            encode('utf8', $value, FB_CROAK | LEAVE_SRC);
+        }
+    }
+    return;
 }
 
 sub _wire_integer {
-  my ($value) = @_;
-  return
-       defined $value
-    && !ref $value
-    && (B::svref_2object(\$value)->FLAGS & (B::SVp_IOK() | B::SVp_NOK()))
-    && $value =~ /\A[0-9]+\z/mxs;
+    my ($value) = @_;
+    return
+           defined $value
+        && !ref $value
+        && (B::svref_2object(\$value)->FLAGS & (B::SVp_IOK() | B::SVp_NOK()))
+        && $value =~ /\A[0-9]+\z/mxs;
 }
 
 sub id {
-  my ($self) = @_;
-  return $self->{event}->id;
+    my ($self) = @_;
+    return $self->{event}->id;
 }
 
 sub kind {
-  my ($self) = @_;
-  return $self->{event}->kind;
+    my ($self) = @_;
+    return $self->{event}->kind;
 }
 
 sub pubkey {
-  my ($self) = @_;
-  return $self->{event}->pubkey;
+    my ($self) = @_;
+    return $self->{event}->pubkey;
 }
 
 sub created_at {
-  my ($self) = @_;
-  return $self->{event}->created_at;
+    my ($self) = @_;
+    return $self->{event}->created_at;
 }
 
 sub content {
-  my ($self) = @_;
-  return $self->{event}->content;
+    my ($self) = @_;
+    return $self->{event}->content;
 }
 
 sub tags {
-  my ($self) = @_;
-  return $self->{event}->tags;
+    my ($self) = @_;
+    return $self->{event}->tags;
 }
 
 sub to_hash {
-  my ($self) = @_;
-  return $self->{event}->to_hash;
+    my ($self) = @_;
+    return $self->{event}->to_hash;
 }
 
 sub validate {
-  my ($self) = @_;
-  return $self->{event}->validate;
+    my ($self) = @_;
+    return $self->{event}->validate;
 }
 
 1;

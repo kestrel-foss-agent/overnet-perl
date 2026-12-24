@@ -10,57 +10,57 @@ our $VERSION = '0.001';
 no Moo;
 
 sub build {
-  my ($self, %args) = @_;
+    my ($self, %args) = @_;
 
-  my $definition = $args{definition};
-  if (!(defined $definition && ref($definition) eq 'HASH')) {
-    croak "definition is required\n";
-  }
-
-  my $kind = $definition->{kind} || 'object';
-
-  if ($kind eq 'object') {
-    my $adapter = $definition->{adapter};
-    if (!(defined $adapter && ref($adapter))) {
-      croak "definition.adapter is required for object adapters\n";
-    }
-    return $adapter;
-  }
-
-  if ($kind eq 'class') {
-    my $class            = $definition->{class};
-    my $constructor_args = $definition->{constructor_args} || {};
-    my $lib_dirs         = $definition->{lib_dirs}         || [];
-
-    if (!(defined $class && !ref($class) && length($class))) {
-      croak "definition.class is required for class adapters\n";
-    }
-    if (ref($constructor_args) ne 'HASH') {
-      croak "definition.constructor_args must be an object\n";
-    }
-    if (ref($lib_dirs) ne 'ARRAY') {
-      croak "definition.lib_dirs must be an array\n";
+    my $definition = $args{definition};
+    if (!(defined $definition && ref($definition) eq 'HASH')) {
+        croak "definition is required\n";
     }
 
-    if (!($class->can('new'))) {
-      local @INC = (@{$lib_dirs}, @INC);
-      eval {
-        (my $path = "$class.pm") =~ s{::}{/}gmxs;
-        require $path;
-        1;
-      }
-        or croak "Unable to load adapter class $class: $EVAL_ERROR";
+    my $kind = $definition->{kind} || 'object';
+
+    if ($kind eq 'object') {
+        my $adapter = $definition->{adapter};
+        if (!(defined $adapter && ref($adapter))) {
+            croak "definition.adapter is required for object adapters\n";
+        }
+        return $adapter;
     }
 
-    my $adapter = $class->new(%{$constructor_args});
-    if (!(defined $adapter && ref($adapter))) {
-      croak "Adapter class $class did not return an object from new()\n";
+    if ($kind eq 'class') {
+        my $class            = $definition->{class};
+        my $constructor_args = $definition->{constructor_args} || {};
+        my $lib_dirs         = $definition->{lib_dirs}         || [];
+
+        if (!(defined $class && !ref($class) && length($class))) {
+            croak "definition.class is required for class adapters\n";
+        }
+        if (ref($constructor_args) ne 'HASH') {
+            croak "definition.constructor_args must be an object\n";
+        }
+        if (ref($lib_dirs) ne 'ARRAY') {
+            croak "definition.lib_dirs must be an array\n";
+        }
+
+        if (!($class->can('new'))) {
+            local @INC = (@{$lib_dirs}, @INC);
+            eval {
+                (my $path = "$class.pm") =~ s{::}{/}gmxs;
+                require $path;
+                1;
+            }
+                or croak "Unable to load adapter class $class: $EVAL_ERROR";
+        }
+
+        my $adapter = $class->new(%{$constructor_args});
+        if (!(defined $adapter && ref($adapter))) {
+            croak "Adapter class $class did not return an object from new()\n";
+        }
+
+        return $adapter;
     }
 
-    return $adapter;
-  }
-
-  croak "Unsupported adapter definition kind: $kind\n";
+    croak "Unsupported adapter definition kind: $kind\n";
 }
 
 1;

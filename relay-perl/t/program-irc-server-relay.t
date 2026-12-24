@@ -4,7 +4,7 @@ use File::Spec;
 use FindBin;
 
 BEGIN {
-  $ENV{OVERNET_IRC_SERVER_GROUP} = 'relay';
+    $ENV{OVERNET_IRC_SERVER_GROUP} = 'relay';
 }
 
 my $path = File::Spec->catfile($FindBin::Bin, 'program-irc-server.t');

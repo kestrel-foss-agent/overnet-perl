@@ -2,10 +2,10 @@ use v5.36;
 
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
-use FindBin qw($Bin);
+use FindBin    qw($Bin);
 use IPC::Open3 qw(open3);
-use JSON::PP qw(encode_json);
-use Symbol qw(gensym);
+use JSON::PP   qw(encode_json);
+use Symbol     qw(gensym);
 use Test::More;
 
 my $action = "$Bin/../.github/actions/relay-pr-build/action.yml";
@@ -14,9 +14,9 @@ my $source = do { local $/; <$yaml> };
 my ($probe) = $source =~ /^( {8}cpan_current\(\) \{\n.*?^ {8}\})$/ms;
 ok defined($probe), 'the cache action has an inline jq and cpanm check';
 
-my $root = tempdir(CLEANUP => 1);
+my $root   = tempdir(CLEANUP => 1);
 my $parent = 'L/LO/LOCAL/Local-Parent-1.00.tar.gz';
-my $leaf = 'L/LO/LOCAL/Local-Leaf-1.00.tar.gz';
+my $leaf   = 'L/LO/LOCAL/Local-Leaf-1.00.tar.gz';
 
 sub write_file ($file, $text) {
     open my $fh, '>', $file or die "$file: $!";
@@ -27,13 +27,20 @@ sub write_file ($file, $text) {
 sub receipt ($dist, $module, $path) {
     my $directory = "$root/.meta/$dist";
     make_path($directory);
-    write_file("$directory/install.json", encode_json({
-        name => $dist, target => $module, pathname => $path,
-    }));
+    write_file(
+        "$directory/install.json",
+        encode_json(
+            {
+                name     => $dist,
+                target   => $module,
+                pathname => $path,
+            }
+        )
+    );
 }
 
 write_file("$root/probe.sh", "set -euo pipefail\ndeps=fixture\n$probe\ncpan_current\n");
-write_file("$root/podman", <<'PODMAN');
+write_file("$root/podman",   <<'PODMAN');
 #!/bin/bash
 set -eu
 while [[ "$1" != /bin/bash ]]; do shift; done
@@ -64,18 +71,18 @@ print "LOCAL/Local-Parent-", ($ENV{LOOKUP} eq 'parent-update' ? '1.01' : '1.00')
     unless $ENV{LOOKUP} eq 'partial';
 exit 1 if $ENV{LOOKUP} eq 'bad-status';
 CPANM
-chmod oct(755), map { "$root/$_" } qw(cpanm perl podman);
+chmod oct(755), map {"$root/$_"} qw(cpanm perl podman);
 
 sub lookup ($mode, $receipts = $root) {
-    local $ENV{PATH} = "$root:$ENV{PATH}";
-    local $ENV{LOOKUP} = $mode;
-    local $ENV{RECEIPTS} = $receipts;
-    local $ENV{TEST_PERL} = $^X;
-    local $ENV{TMPDIR} = $root;
-    local $ENV{PERL_CPANM_OPT} = '--notest';
+    local $ENV{PATH}            = "$root:$ENV{PATH}";
+    local $ENV{LOOKUP}          = $mode;
+    local $ENV{RECEIPTS}        = $receipts;
+    local $ENV{TEST_PERL}       = $^X;
+    local $ENV{TMPDIR}          = $root;
+    local $ENV{PERL_CPANM_OPT}  = '--notest';
     local $ENV{PERL_CPANM_HOME} = '/does-not-exist';
     my $stderr = gensym;
-    my $pid = open3(my $stdin, my $stdout, $stderr, 'bash', "$root/probe.sh");
+    my $pid    = open3(my $stdin, my $stdout, $stderr, 'bash', "$root/probe.sh");
     close $stdin;
     local $/;
     my $out = <$stdout> // q{};
@@ -85,17 +92,17 @@ sub lookup ($mode, $receipts = $root) {
 }
 
 receipt('Local-Parent-1.00', 'Local::Parent', $parent);
-receipt('Local-Leaf-1.00', 'Local::Leaf', $leaf);
+receipt('Local-Leaf-1.00',   'Local::Leaf',   $leaf);
 my ($status, $output) = lookup('unchanged');
 is $status, 0, 'a matching cpanm lookup allows cache reuse';
 like $output, qr/cpanm confirmed 2 installed CPAN distributions/, 'checks both direct and indirect packages';
 
 for my $case (
     ['parent-update', 'a new direct dependency forces a fresh build'],
-    ['leaf-update', 'a new transitive dependency forces a fresh build'],
-    ['partial', 'a short cpanm response cannot vouch for a cache hit even if cpanm exits zero'],
-    ['bad-status', 'a failed cpanm lookup cannot vouch for even matching output'],
-    ['offline', 'an unavailable mirror forces a clean install'],
+    ['leaf-update',   'a new transitive dependency forces a fresh build'],
+    ['partial',       'a short cpanm response cannot vouch for a cache hit even if cpanm exits zero'],
+    ['bad-status',    'a failed cpanm lookup cannot vouch for even matching output'],
+    ['offline',       'an unavailable mirror forces a clean install'],
 ) {
     ($status, $output) = lookup($case->[0]);
     ok $status, $case->[1];

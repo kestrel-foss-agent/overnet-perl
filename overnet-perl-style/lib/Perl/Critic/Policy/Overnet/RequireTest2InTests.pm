@@ -15,31 +15,31 @@ sub default_themes   { return qw(overnet tests) }
 sub applies_to       { return 'PPI::Document' }
 
 sub violates {
-  my ($self, undef, $document) = @_;
+    my ($self, undef, $document) = @_;
 
-  my $includes = $document->find('PPI::Statement::Include') || [];
-  for my $include (@{$includes}) {
-    next if ($include->type || q{}) ne 'use';
-    return $self->violation($DESC, $EXPL, $include)
-      if (($include->module || q{}) eq 'Test::More');
-  }
+    my $includes = $document->find('PPI::Statement::Include') || [];
+    for my $include (@{$includes}) {
+        next if ($include->type || q{}) ne 'use';
+        return $self->violation($DESC, $EXPL, $include)
+            if (($include->module || q{}) eq 'Test::More');
+    }
 
-  my $filename = $document->filename || q{};
-  return if $filename !~ /[.]t\z/smx;
+    my $filename = $document->filename || q{};
+    return if $filename !~ /[.]t\z/smx;
 
-  for my $include (@{$includes}) {
-    next   if !$include->parent->isa('PPI::Document');
-    next   if ($include->type || q{}) ne 'use';
-    return if (($include->module || q{}) eq 'Test2::V0');
-  }
+    for my $include (@{$includes}) {
+        next   if !$include->parent->isa('PPI::Document');
+        next   if ($include->type || q{}) ne 'use';
+        return if (($include->module || q{}) eq 'Test2::V0');
+    }
 
-  return $self->violation($DESC, $EXPL, _first_statement_or_document($document));
+    return $self->violation($DESC, $EXPL, _first_statement_or_document($document));
 }
 
 sub _first_statement_or_document {
-  my ($document) = @_;
-  my $statements = $document->find('PPI::Statement') || [];
-  return $statements->[0] || $document;
+    my ($document) = @_;
+    my $statements = $document->find('PPI::Statement') || [];
+    return $statements->[0] || $document;
 }
 
 1;

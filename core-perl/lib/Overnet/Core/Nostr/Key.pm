@@ -10,33 +10,33 @@ has key => (is => 'ro');
 no Moo;
 
 sub pubkey_hex {
-  my ($self) = @_;
-  return $self->{key}->pubkey_hex;
+    my ($self) = @_;
+    return $self->{key}->pubkey_hex;
 }
 
 sub create_event_hash {
-  my ($self, %args) = @_;
-  my $event = $self->{key}->create_event(
-    kind       => $args{kind},
-    created_at => $args{created_at},
-    tags       => $args{tags},
-    content    => $args{content},
-  );
-  return $event->to_hash;
+    my ($self, %args) = @_;
+    my $event = $self->{key}->create_event(
+        kind       => $args{kind},
+        created_at => $args{created_at},
+        tags       => $args{tags},
+        content    => $args{content},
+    );
+    return $event->to_hash;
 }
 
 sub sign_event_hash {
-  my ($self, %args) = @_;
-  require Overnet::Core::Nostr;
-  return Overnet::Core::Nostr->sign_event_hash(
-    key   => $self,
-    event => $args{event},
-  )->to_hash;
+    my ($self, %args) = @_;
+    require Overnet::Core::Nostr;
+    return Overnet::Core::Nostr->sign_event_hash(
+        key   => $self,
+        event => $args{event},
+    )->to_hash;
 }
 
 sub save_privkey {
-  my ($self, $path) = @_;
-  return $self->{key}->save_privkey($path);
+    my ($self, $path) = @_;
+    return $self->{key}->save_privkey($path);
 }
 
 1;

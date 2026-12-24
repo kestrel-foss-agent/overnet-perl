@@ -23,126 +23,126 @@ has event_types   => (is => 'ro', reader => '_event_types');
 no Moo;
 
 sub BUILDARGS {
-  my ($class, @args) = @_;
-  my %args = _constructor_args_hash(@args);
+    my ($class, @args) = @_;
+    my %args = _constructor_args_hash(@args);
 
-  my $input_contracts = $args{contracts};
-  croak "profile_contracts must be an array reference"
-    if defined $input_contracts && ref($input_contracts) ne 'ARRAY';
+    my $input_contracts = $args{contracts};
+    croak "profile_contracts must be an array reference"
+        if defined $input_contracts && ref($input_contracts) ne 'ARRAY';
 
-  my @contracts = map { dclone($_) } @{$input_contracts || []};
-  my $policy    = $args{policy};
-  if (!defined $policy) {
-    $policy = @contracts ? 'known' : 'off';
-  }
-  if (ref($policy) || !$VALID_POLICY{$policy}) {
-    croak 'profile_contract_policy must be off, known, or required';
-  }
-  croak 'required profile contract policy needs at least one contract'
-    if !@contracts && $policy eq 'required';
+    my @contracts = map { dclone($_) } @{$input_contracts || []};
+    my $policy    = $args{policy};
+    if (!defined $policy) {
+        $policy = @contracts ? 'known' : 'off';
+    }
+    if (ref($policy) || !$VALID_POLICY{$policy}) {
+        croak 'profile_contract_policy must be off, known, or required';
+    }
+    croak 'required profile contract policy needs at least one contract'
+        if !@contracts && $policy eq 'required';
 
-  my $contract_set_result = Overnet::Core::ProfileContract::validate_contract_set(\@contracts);
-  if (!$contract_set_result->{valid}) {
-    croak "invalid profile_contracts: $contract_set_result->{reason}";
-  }
-
-  my (%by_event_type, %profiles, %event_types);
-  for my $contract (@contracts) {
-
-    # uncoverable branch false reason: contract set validation requires every contract to carry a profile
-    if (defined $contract->{profile}) {
-      $profiles{$contract->{profile}} = 1;
+    my $contract_set_result = Overnet::Core::ProfileContract::validate_contract_set(\@contracts);
+    if (!$contract_set_result->{valid}) {
+        croak "invalid profile_contracts: $contract_set_result->{reason}";
     }
 
-    # uncoverable branch true reason: contract set validation requires event_types to be a non-empty hash
-    for my $event_type_name (sort keys %{$contract->{event_types} || {}}) {
-      push @{$by_event_type{$event_type_name}}, $contract;
-      $event_types{$event_type_name} = 1;
-    }
-  }
+    my (%by_event_type, %profiles, %event_types);
+    for my $contract (@contracts) {
 
-  return {
-    contracts     => \@contracts,
-    policy        => $policy,
-    by_event_type => \%by_event_type,
-    profiles      => [sort keys %profiles],
-    event_types   => [sort keys %event_types],
-  };
+        # uncoverable branch false reason: contract set validation requires every contract to carry a profile
+        if (defined $contract->{profile}) {
+            $profiles{$contract->{profile}} = 1;
+        }
+
+        # uncoverable branch true reason: contract set validation requires event_types to be a non-empty hash
+        for my $event_type_name (sort keys %{$contract->{event_types} || {}}) {
+            push @{$by_event_type{$event_type_name}}, $contract;
+            $event_types{$event_type_name} = 1;
+        }
+    }
+
+    return {
+        contracts     => \@contracts,
+        policy        => $policy,
+        by_event_type => \%by_event_type,
+        profiles      => [sort keys %profiles],
+        event_types   => [sort keys %event_types],
+    };
 }
 
 sub _constructor_args_hash {
-  my (@args) = @_;
-  return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
-  return @args       if @args % 2 == 0;
-  die "constructor arguments must be a hash or hash reference\n";
+    my (@args) = @_;
+    return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
+    return @args       if @args % 2 == 0;
+    die "constructor arguments must be a hash or hash reference\n";
 }
 
 sub policy {
-  my ($self) = @_;
-  return $self->{policy};
+    my ($self) = @_;
+    return $self->{policy};
 }
 
 sub contracts {
-  my ($self) = @_;
-  return [map { dclone($_) } @{$self->{contracts}}];
+    my ($self) = @_;
+    return [map { dclone($_) } @{$self->{contracts}}];
 }
 
 sub metadata {
-  my ($self) = @_;
-  if (!@{$self->{contracts}}) {
-    return;
-  }
+    my ($self) = @_;
+    if (!@{$self->{contracts}}) {
+        return;
+    }
 
-  return {
-    configured  => JSON::true,
-    enforced    => $self->{policy} eq 'off' ? JSON::false : JSON::true,
-    policy      => $self->{policy},
-    profiles    => [@{$self->{profiles}}],
-    event_types => [@{$self->{event_types}}],
-  };
+    return {
+        configured  => JSON::true,
+        enforced    => $self->{policy} eq 'off' ? JSON::false : JSON::true,
+        policy      => $self->{policy},
+        profiles    => [@{$self->{profiles}}],
+        event_types => [@{$self->{event_types}}],
+    };
 }
 
 sub validate_event {
-  my ($self, $event) = @_;
-  if ($self->{policy} eq 'off') {
-    return;
-  }
-
-  my $event_type_name = _event_type_name($event);
-  return if defined $event_type_name && $CORE_EVENT_TYPE{$event_type_name};
-  my $matches =
-    defined $event_type_name
-    ? ($self->{by_event_type}{$event_type_name} || [])
-    : [];
-
-  if (!@{$matches}) {
-    if ($self->{policy} eq 'known') {
-      return;
+    my ($self, $event) = @_;
+    if ($self->{policy} eq 'off') {
+        return;
     }
-    return 'profile_event.event_type_undefined';
-  }
 
-  my $result = Overnet::Core::ProfileContract::validate_profile_event(
-    event     => $event,
-    contracts => $self->{contracts},
-  );
+    my $event_type_name = _event_type_name($event);
+    return if defined $event_type_name && $CORE_EVENT_TYPE{$event_type_name};
+    my $matches =
+        defined $event_type_name
+        ? ($self->{by_event_type}{$event_type_name} || [])
+        : [];
 
-  return $result->{valid} ? undef : ($result->{reason} // $result->{errors}[0]);
+    if (!@{$matches}) {
+        if ($self->{policy} eq 'known') {
+            return;
+        }
+        return 'profile_event.event_type_undefined';
+    }
+
+    my $result = Overnet::Core::ProfileContract::validate_profile_event(
+        event     => $event,
+        contracts => $self->{contracts},
+    );
+
+    return $result->{valid} ? undef : ($result->{reason} // $result->{errors}[0]);
 }
 
 sub _event_type_name {
-  my ($event) = @_;
+    my ($event) = @_;
 
-  # uncoverable branch true reason: Net::Nostr::Event tags always default to an array reference
-  for my $tag (@{$event->tags || []}) {
-    if (!(ref($tag) eq 'ARRAY' && @{$tag})) {
-      next;
+    # uncoverable branch true reason: Net::Nostr::Event tags always default to an array reference
+    for my $tag (@{$event->tags || []}) {
+        if (!(ref($tag) eq 'ARRAY' && @{$tag})) {
+            next;
+        }
+        if ($tag->[0] eq 'overnet_et' && @{$tag} >= 2) {
+            return $tag->[1];
+        }
     }
-    if ($tag->[0] eq 'overnet_et' && @{$tag} >= 2) {
-      return $tag->[1];
-    }
-  }
-  return;
+    return;
 }
 
 1;

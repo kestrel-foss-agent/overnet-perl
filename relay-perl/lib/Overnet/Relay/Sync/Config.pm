@@ -16,158 +16,158 @@ my %CONFIG_FIELD = map { $_ => 1 } qw(local_url timeout_seconds peers);
 my %PEER_FIELD   = map { $_ => 1 } qw(name remote_url subscription_id filter);
 
 sub load_file {
-  my ($class, $path) = @_;
-  if (!(defined $path && !ref($path) && length $path)) {
-    croak 'config path is required';
-  }
+    my ($class, $path) = @_;
+    if (!(defined $path && !ref($path) && length $path)) {
+        croak 'config path is required';
+    }
 
-  open my $fh, '<:raw', $path
-    or croak "unable to open config file $path: $OS_ERROR";
-  local $INPUT_RECORD_SEPARATOR = undef;
-  my $raw = <$fh>;
-  close $fh    # uncoverable branch true reason: close cannot fail on a readable handle here
-    or croak "unable to close config file $path: $OS_ERROR";
+    open my $fh, '<:raw', $path
+        or croak "unable to open config file $path: $OS_ERROR";
+    local $INPUT_RECORD_SEPARATOR = undef;
+    my $raw = <$fh>;
+    close $fh    # uncoverable branch true reason: close cannot fail on a readable handle here
+        or croak "unable to close config file $path: $OS_ERROR";
 
-  my $data;
-  my $decoded = eval {
-    $data = Overnet::Core::JSON::decode_json($raw);
-    1;
-  };
-  if (!$decoded) {
-    croak "invalid sync config JSON in $path: $EVAL_ERROR";
-  }
+    my $data;
+    my $decoded = eval {
+        $data = Overnet::Core::JSON::decode_json($raw);
+        1;
+    };
+    if (!$decoded) {
+        croak "invalid sync config JSON in $path: $EVAL_ERROR";
+    }
 
-  return $class->normalize($data);
+    return $class->normalize($data);
 }
 
 sub normalize {
-  my ($class, $data) = @_;
-  if (ref($data) ne 'HASH') {
-    croak 'sync config must be a JSON object';
-  }
+    my ($class, $data) = @_;
+    if (ref($data) ne 'HASH') {
+        croak 'sync config must be a JSON object';
+    }
 
-  _reject_unknown_fields(
-    message => 'unknown sync config field(s)',
-    known   => \%CONFIG_FIELD,
-    data    => $data,
-  );
+    _reject_unknown_fields(
+        message => 'unknown sync config field(s)',
+        known   => \%CONFIG_FIELD,
+        data    => $data,
+    );
 
-  return {
-    local_url       => _required_non_empty_string($data->{local_url}, 'sync config local_url'),
-    timeout_seconds => _timeout_seconds($data->{timeout_seconds}),
-    peers           => _normalized_peers($data->{peers}),
-  };
+    return {
+        local_url       => _required_non_empty_string($data->{local_url}, 'sync config local_url'),
+        timeout_seconds => _timeout_seconds($data->{timeout_seconds}),
+        peers           => _normalized_peers($data->{peers}),
+    };
 }
 
 sub _reject_unknown_fields {
-  my (%args) = @_;
-  my @unknown = grep { !$args{known}{$_} } keys %{$args{data}};
-  if (@unknown) {
-    croak "$args{message}: " . join ', ', sort @unknown;
-  }
+    my (%args) = @_;
+    my @unknown = grep { !$args{known}{$_} } keys %{$args{data}};
+    if (@unknown) {
+        croak "$args{message}: " . join ', ', sort @unknown;
+    }
 
-  return 1;
+    return 1;
 }
 
 sub _required_non_empty_string {
-  my ($value, $label) = @_;
-  if (!(defined $value && !ref($value) && length $value)) {
-    croak "$label is required";
-  }
+    my ($value, $label) = @_;
+    if (!(defined $value && !ref($value) && length $value)) {
+        croak "$label is required";
+    }
 
-  return $value;
+    return $value;
 }
 
 sub _optional_non_empty_string {
-  my ($value, $label) = @_;
-  if (!defined $value) {
-    return;
-  }
-  if (ref($value) || $value eq q{}) {
-    croak "$label must be a non-empty string";
-  }
+    my ($value, $label) = @_;
+    if (!defined $value) {
+        return;
+    }
+    if (ref($value) || $value eq q{}) {
+        croak "$label must be a non-empty string";
+    }
 
-  return $value;
+    return $value;
 }
 
 sub _timeout_seconds {
-  my ($timeout_seconds) = @_;
-  if (!defined $timeout_seconds) {
-    $timeout_seconds = 5;
-  }
-  if (ref($timeout_seconds) || $timeout_seconds !~ /\A\d+\z/mxs || $timeout_seconds <= 0) {
-    croak 'sync config timeout_seconds must be a positive integer';
-  }
+    my ($timeout_seconds) = @_;
+    if (!defined $timeout_seconds) {
+        $timeout_seconds = 5;
+    }
+    if (ref($timeout_seconds) || $timeout_seconds !~ /\A\d+\z/mxs || $timeout_seconds <= 0) {
+        croak 'sync config timeout_seconds must be a positive integer';
+    }
 
-  return $timeout_seconds;
+    return $timeout_seconds;
 }
 
 sub _normalized_peers {
-  my ($peers) = @_;
-  if (!(ref($peers) eq 'ARRAY' && @{$peers})) {
-    croak 'sync config peers must be a non-empty array';
-  }
+    my ($peers) = @_;
+    if (!(ref($peers) eq 'ARRAY' && @{$peers})) {
+        croak 'sync config peers must be a non-empty array';
+    }
 
-  my %seen_name;
-  my @normalized_peers;
-  for my $index (0 .. $#{$peers}) {
-    push @normalized_peers, _normalized_peer($peers->[$index], $index, \%seen_name);
-  }
+    my %seen_name;
+    my @normalized_peers;
+    for my $index (0 .. $#{$peers}) {
+        push @normalized_peers, _normalized_peer($peers->[$index], $index, \%seen_name);
+    }
 
-  return \@normalized_peers;
+    return \@normalized_peers;
 }
 
 sub _normalized_peer {
-  my ($peer, $index, $seen_name) = @_;
-  if (ref($peer) ne 'HASH') {
-    croak "sync config peer[$index] must be an object";
-  }
+    my ($peer, $index, $seen_name) = @_;
+    if (ref($peer) ne 'HASH') {
+        croak "sync config peer[$index] must be an object";
+    }
 
-  _reject_unknown_fields(
-    message => "unknown sync peer[$index] field(s)",
-    known   => \%PEER_FIELD,
-    data    => $peer,
-  );
+    _reject_unknown_fields(
+        message => "unknown sync peer[$index] field(s)",
+        known   => \%PEER_FIELD,
+        data    => $peer,
+    );
 
-  my $name = _optional_non_empty_string($peer->{name}, "sync config peer[$index] name");
-  if (defined $name && $seen_name->{$name}++) {
-    croak "duplicate sync peer name: $name";
-  }
+    my $name = _optional_non_empty_string($peer->{name}, "sync config peer[$index] name");
+    if (defined $name && $seen_name->{$name}++) {
+        croak "duplicate sync peer name: $name";
+    }
 
-  my $subscription_id =
-    _optional_non_empty_string($peer->{subscription_id}, "sync config peer[$index] subscription_id");
-  my $filter_hash = _filter_hash($peer->{filter}, $index);
+    my $subscription_id =
+        _optional_non_empty_string($peer->{subscription_id}, "sync config peer[$index] subscription_id");
+    my $filter_hash = _filter_hash($peer->{filter}, $index);
 
-  return {
-    (defined $name ? (name => $name) : ()),
-    remote_url => _required_non_empty_string($peer->{remote_url}, "sync config peer[$index] remote_url"),
-    (defined $subscription_id ? (subscription_id => $subscription_id) : ()),
-    filter      => _filter($filter_hash, $index),
-    filter_hash => {%{$filter_hash}},
-  };
+    return {
+        (defined $name ? (name => $name) : ()),
+        remote_url => _required_non_empty_string($peer->{remote_url}, "sync config peer[$index] remote_url"),
+        (defined $subscription_id ? (subscription_id => $subscription_id) : ()),
+        filter      => _filter($filter_hash, $index),
+        filter_hash => {%{$filter_hash}},
+    };
 }
 
 sub _filter_hash {
-  my ($filter_hash, $index) = @_;
-  if (ref($filter_hash) ne 'HASH') {
-    croak "sync config peer[$index] filter must be an object";
-  }
+    my ($filter_hash, $index) = @_;
+    if (ref($filter_hash) ne 'HASH') {
+        croak "sync config peer[$index] filter must be an object";
+    }
 
-  return $filter_hash;
+    return $filter_hash;
 }
 
 sub _filter {
-  my ($filter_hash, $index) = @_;
-  my $filter;
-  my $built = eval {
-    $filter = Net::Nostr::Filter->new(%{$filter_hash});
-    1;
-  };
-  if (!$built) {
-    croak "invalid sync config peer[$index] filter: $EVAL_ERROR";
-  }
+    my ($filter_hash, $index) = @_;
+    my $filter;
+    my $built = eval {
+        $filter = Net::Nostr::Filter->new(%{$filter_hash});
+        1;
+    };
+    if (!$built) {
+        croak "invalid sync config peer[$index] filter: $EVAL_ERROR";
+    }
 
-  return $filter;
+    return $filter;
 }
 
 1;

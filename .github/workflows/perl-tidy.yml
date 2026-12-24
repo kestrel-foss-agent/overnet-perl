@@ -1,0 +1,37 @@
+name: Shared Perl formatting
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tidy:
+    name: All tracked Perl files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: caller
+          persist-credentials: false
+      - name: Check out Perl Style at the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: style
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: '5.40'
+      - name: Install Perl::Tidy
+        run: cpanm --notest 'Perl::Tidy@20260826'
+      - name: Test the file discovery and formatter
+        run: python3 style/overnet-perl-style/tools/test-check-perl-tidy.py
+      - name: Check all tracked Perl files
+        run: |
+          python3 style/overnet-perl-style/tools/check-perl-tidy caller \
+            --profile style/overnet-perl-style/configs/perltidyrc-overnet

@@ -6,8 +6,8 @@
 # string, hence reason is always defined AND truthy in this branch. The two
 # operators (defined-or vs logical-or) therefore produce the same value for all
 # possible inputs; no test can distinguish them.
--  return $result->{valid} ? undef : ($result->{reason} || $result->{errors}[0]);
-+  return $result->{valid} ? undef : ($result->{reason} // $result->{errors}[0]);
+-    return $result->{valid} ? undef : ($result->{reason} || $result->{errors}[0]);
++    return $result->{valid} ? undef : ($result->{reason} // $result->{errors}[0]);
 
 # Equivalent mutant: post-increment vs post-decrement in the duplicate-name guard.
 # %seen_name is a fresh hash and its counter for a given name is read nowhere
@@ -19,5 +19,5 @@
 # nonzero (hence truthy) value in both. The guard therefore croaks on the same
 # (second and later) occurrences regardless of operator; no input distinguishes
 # them.
--  if (defined $name && $seen_name->{$name}--) {
-+  if (defined $name && $seen_name->{$name}++) {
+-    if (defined $name && $seen_name->{$name}--) {
++    if (defined $name && $seen_name->{$name}++) {

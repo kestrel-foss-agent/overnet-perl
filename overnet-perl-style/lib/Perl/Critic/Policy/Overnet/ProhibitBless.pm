@@ -15,38 +15,38 @@ sub default_themes   { return qw(overnet bugs) }
 sub applies_to       { return qw(PPI::Token::Word PPI::Token::Symbol) }
 
 sub violates {
-  my ($self, $token, undef) = @_;
+    my ($self, $token, undef) = @_;
 
-  return if !_is_direct_bless($token);
+    return if !_is_direct_bless($token);
 
-  return $self->violation($DESC, $EXPL, $token);
+    return $self->violation($DESC, $EXPL, $token);
 }
 
 sub _is_direct_bless {
-  my ($token) = @_;
-  my $content = $token->content;
+    my ($token) = @_;
+    my $content = $token->content;
 
-  if ($token->isa('PPI::Token::Symbol')) {
-    return $content =~ /\A&(?:CORE::)?bless\z/smx ? 1 : 0;
-  }
+    if ($token->isa('PPI::Token::Symbol')) {
+        return $content =~ /\A&(?:CORE::)?bless\z/smx ? 1 : 0;
+    }
 
-  return 0 if $content !~ /\A(?:CORE::)?bless\z/smx;
-  return 0 if _previous_significant_content($token) eq '->';
-  return 0 if _next_significant_content($token) eq '=>';
+    return 0 if $content !~ /\A(?:CORE::)?bless\z/smx;
+    return 0 if _previous_significant_content($token) eq '->';
+    return 0 if _next_significant_content($token) eq '=>';
 
-  return 1;
+    return 1;
 }
 
 sub _previous_significant_content {
-  my ($element) = @_;
-  my $previous = $element->sprevious_sibling;
-  return ref($previous) ? $previous->content : q{};
+    my ($element) = @_;
+    my $previous = $element->sprevious_sibling;
+    return ref($previous) ? $previous->content : q{};
 }
 
 sub _next_significant_content {
-  my ($element) = @_;
-  my $next = $element->snext_sibling;
-  return ref($next) ? $next->content : q{};
+    my ($element) = @_;
+    my $next = $element->snext_sibling;
+    return ref($next) ? $next->content : q{};
 }
 
 1;

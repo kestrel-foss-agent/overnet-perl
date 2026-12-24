@@ -16,140 +16,140 @@ has max_snapshot_bytes => (is => 'bare');
 no Moo;
 
 sub BUILDARGS {
-  my ($class, @args) = @_;
-  my %args = _constructor_args_hash(@args);
-  _check_worker($args{worker});
-  my $max = $args{max_snapshot_bytes} // 1_048_576;
-  _check_limit($max, 'max_snapshot_bytes');
+    my ($class, @args) = @_;
+    my %args = _constructor_args_hash(@args);
+    _check_worker($args{worker});
+    my $max = $args{max_snapshot_bytes} // 1_048_576;
+    _check_limit($max, 'max_snapshot_bytes');
 
-  return {
-    worker             => $args{worker},
-    max_snapshot_bytes => 0 + $max,
-  };
+    return {
+        worker             => $args{worker},
+        max_snapshot_bytes => 0 + $max,
+    };
 }
 
 sub _constructor_args_hash {
-  my (@args) = @_;
-  return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
-  return @args       if @args % 2 == 0;
-  croak "constructor arguments must be a hash or hash reference\n";
+    my (@args) = @_;
+    return %{$args[0]} if @args == 1 && ref($args[0]) eq 'HASH';
+    return @args       if @args % 2 == 0;
+    croak "constructor arguments must be a hash or hash reference\n";
 }
 
 sub dispatch {
-  my ($self, @args) = @_;
-  if ($self->{dispatching} || $self->{updating}) {
-    croak "live handoff is not accepting requests\n";
-  }
+    my ($self, @args) = @_;
+    if ($self->{dispatching} || $self->{updating}) {
+        croak "live handoff is not accepting requests\n";
+    }
 
-  $self->{dispatching} = 1;
-  my $reply;
-  my $settled = eval {
-    $reply = scalar $self->{worker}->dispatch(@args);
-    1;
-  };
-  my $error = $EVAL_ERROR;
-  $self->{dispatching} = 0;
-  if (!$settled) {
-    $self->{dispatch_uncertain} = 1;
-    croak $error;
-  }
-  return $reply;
+    $self->{dispatching} = 1;
+    my $reply;
+    my $settled = eval {
+        $reply = scalar $self->{worker}->dispatch(@args);
+        1;
+    };
+    my $error = $EVAL_ERROR;
+    $self->{dispatching} = 0;
+    if (!$settled) {
+        $self->{dispatch_uncertain} = 1;
+        croak $error;
+    }
+    return $reply;
 }
 
 sub replace_worker {
-  my ($self, $candidate, %args) = @_;
-  _check_worker($candidate);
-  if (refaddr($candidate) == refaddr($self->{worker})) {
-    croak "candidate must differ from active worker\n";
-  }
-  my $timeout = $args{timeout_ms} // 5_000;
-  _check_limit($timeout, 'timeout_ms');
-  if ($self->{dispatching} || $self->{updating}) {
-    return {status => 'busy'};
-  }
-  if ($self->{dispatch_uncertain}) {
-    return {status => 'dispatch_uncertain'};
-  }
+    my ($self, $candidate, %args) = @_;
+    _check_worker($candidate);
+    if (refaddr($candidate) == refaddr($self->{worker})) {
+        croak "candidate must differ from active worker\n";
+    }
+    my $timeout = $args{timeout_ms} // 5_000;
+    _check_limit($timeout, 'timeout_ms');
+    if ($self->{dispatching} || $self->{updating}) {
+        return {status => 'busy'};
+    }
+    if ($self->{dispatch_uncertain}) {
+        return {status => 'dispatch_uncertain'};
+    }
 
-  $self->{updating} = 1;
-  my $deadline = $self->_now + $timeout / 1000;
-  my $current  = $self->{worker};
-  my $status   = $self->_prepare($current, $candidate, $deadline);
+    $self->{updating} = 1;
+    my $deadline = $self->_now + $timeout / 1000;
+    my $current  = $self->{worker};
+    my $status   = $self->_prepare($current, $candidate, $deadline);
 
-  if ($status ne 'ready') {
+    if ($status ne 'ready') {
+        $self->{updating} = 0;
+        return {status => $status};
+    }
+
+    # Nothing fallible or reentrant is called between preparation and this switch.
+    $self->{worker}   = $candidate;
     $self->{updating} = 0;
-    return {status => $status};
-  }
-
-  # Nothing fallible or reentrant is called between preparation and this switch.
-  $self->{worker}   = $candidate;
-  $self->{updating} = 0;
-  return {status => 'committed', retired => $current};
+    return {status => 'committed', retired => $current};
 }
 
 sub _prepare {
-  my ($self, $current, $candidate, $deadline) = @_;
-  my $phase  = 'candidate_not_ready';
-  my $result = eval { $self->_stage($current, $candidate, $deadline, \$phase); };
-  if ($self->_now >= $deadline) {
-    return 'timed_out';
-  }
+    my ($self, $current, $candidate, $deadline) = @_;
+    my $phase  = 'candidate_not_ready';
+    my $result = eval { $self->_stage($current, $candidate, $deadline, \$phase); };
+    if ($self->_now >= $deadline) {
+        return 'timed_out';
+    }
 
-  # Callback details may contain session data. Never include them in a result.
-  return $result // $phase;
+    # Callback details may contain session data. Never include them in a result.
+    return $result // $phase;
 }
 
 sub _stage {
-  my ($self, $current, $candidate, $deadline, $phase) = @_;
-  return ${$phase}   if !$candidate->ready($deadline);
-  return 'timed_out' if $self->_now >= $deadline;
+    my ($self, $current, $candidate, $deadline, $phase) = @_;
+    return ${$phase}   if !$candidate->ready($deadline);
+    return 'timed_out' if $self->_now >= $deadline;
 
-  ${$phase} = 'incompatible';
-  my $format = $current->state_format($deadline);
-  return ${$phase}   if !defined $format || ref $format || $format !~ /\A[a-zA-Z0-9_.:-]{1,80}\z/xsm;
-  return 'timed_out' if $self->_now >= $deadline;
-  return ${$phase}   if !$candidate->accepts_state_format($format, $deadline);
-  return 'timed_out' if $self->_now >= $deadline;
+    ${$phase} = 'incompatible';
+    my $format = $current->state_format($deadline);
+    return ${$phase}   if !defined $format || ref $format || $format !~ /\A[a-zA-Z0-9_.:-]{1,80}\z/xsm;
+    return 'timed_out' if $self->_now >= $deadline;
+    return ${$phase}   if !$candidate->accepts_state_format($format, $deadline);
+    return 'timed_out' if $self->_now >= $deadline;
 
-  ${$phase} = 'snapshot_failed';
-  my $max   = $self->{max_snapshot_bytes};
-  my $state = $current->snapshot($deadline, $max);
-  return ${$phase}          if !defined $state || ref $state;
-  return 'timed_out'        if $self->_now >= $deadline;
-  return 'invalid_snapshot' if !utf8::downgrade($state, 1) || length($state) > $max;
+    ${$phase} = 'snapshot_failed';
+    my $max   = $self->{max_snapshot_bytes};
+    my $state = $current->snapshot($deadline, $max);
+    return ${$phase}          if !defined $state || ref $state;
+    return 'timed_out'        if $self->_now >= $deadline;
+    return 'invalid_snapshot' if !utf8::downgrade($state, 1) || length($state) > $max;
 
-  ${$phase} = 'restore_failed';
-  return ${$phase}   if !$candidate->restore($format, $state, $deadline);
-  return 'timed_out' if $self->_now >= $deadline;
+    ${$phase} = 'restore_failed';
+    return ${$phase}   if !$candidate->restore($format, $state, $deadline);
+    return 'timed_out' if $self->_now >= $deadline;
 
-  ${$phase} = 'candidate_not_ready';
-  return ${$phase} if !$candidate->ready($deadline);
-  return 'ready';
+    ${$phase} = 'candidate_not_ready';
+    return ${$phase} if !$candidate->ready($deadline);
+    return 'ready';
 }
 
 sub _check_limit {
-  my ($value, $name) = @_;
-  if (ref $value || $value !~ /\A[1-9][0-9]{0,8}\z/xsm) {
-    croak "$name must be a positive integer below one billion\n";
-  }
-  return;
+    my ($value, $name) = @_;
+    if (ref $value || $value !~ /\A[1-9][0-9]{0,8}\z/xsm) {
+        croak "$name must be a positive integer below one billion\n";
+    }
+    return;
 }
 
 sub _check_worker {
-  my ($worker) = @_;
-  if (!blessed($worker)) {
-    croak "worker object is required\n";
-  }
-  for my $method (qw(dispatch ready state_format accepts_state_format snapshot restore)) {
-    if (!$worker->can($method)) {
-      croak "worker does not implement $method\n";
+    my ($worker) = @_;
+    if (!blessed($worker)) {
+        croak "worker object is required\n";
     }
-  }
-  return;
+    for my $method (qw(dispatch ready state_format accepts_state_format snapshot restore)) {
+        if (!$worker->can($method)) {
+            croak "worker does not implement $method\n";
+        }
+    }
+    return;
 }
 
 sub _now {
-  return clock_gettime(CLOCK_MONOTONIC);
+    return clock_gettime(CLOCK_MONOTONIC);
 }
 
 1;
