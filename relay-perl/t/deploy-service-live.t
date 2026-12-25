@@ -1,5 +1,8 @@
 use strictures 2;
 
+use AnyEvent;
+use AnyEvent::WebSocket::Client;
+use Net::Nostr::Key;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin;
@@ -108,6 +111,121 @@ $irc_root = File::Spec->catdir($project_root, '..', 'irc-server')
 
 my $relay_service_script = File::Spec->catfile($code_root, 'bin', 'overnet-relay-service.pl');
 my $irc_command          = File::Spec->catfile($irc_root,  'bin', 'overnet-irc-server');
+
+# Exercise both CLI paths through real frames. Sharing the wire boundary
+# must not turn the generic relay into a host or extend a role across groups.
+sub _check_publications {
+    my ($port, $hosted) = @_;
+    my $url = "ws://127.0.0.1:$port";
+    my ($user, $delegate) = (Net::Nostr::Key->new, Net::Nostr::Key->new);
+    my $note  = $user->create_event(kind => 1, tags => [], content => 'ordinary');
+    my $grant = $user->create_event(
+        kind    => 14142,
+        content => q{},
+        tags    => [
+            [relay      => $url],
+            [server     => 'irc://service.test/network'],
+            [session    => 'test'],
+            [delegate   => $delegate->pubkey_hex],
+            [expires_at => q{} . (int(time) + 300)],
+        ]
+    );
+    my $control = $delegate->create_event(
+        kind    => 9000,
+        content => q{},
+        tags    => [
+            [h                 => 'test-group'],
+            [overnet_actor     => $user->pubkey_hex],
+            [overnet_authority => $grant->id],
+            [overnet_sequence  => '1'],
+            [p                 => $user->pubkey_hex, 'irc.operator'],
+        ]
+    );
+    my $edit = sub {
+        my ($group, $sequence) = @_;
+        return $delegate->create_event(
+            kind    => 9002,
+            content => q{},
+            tags    => [
+                [h                 => $group],
+                [overnet_actor     => $user->pubkey_hex],
+                [overnet_authority => $grant->id],
+                [overnet_sequence  => $sequence],
+                ['closed'],
+            ]
+        );
+    };
+    my $allowed = $edit->('test-group',  '2');
+    my $denied  = $edit->('other-group', '3');
+
+    # Each frame would otherwise be a complete event. Wait for a reply
+    # before sending a control that depends on the previous admission.
+    my $ambiguous = JSON::encode_json($grant->to_hash);
+    $ambiguous =~ s/\A\{/{"kind":14142,/;
+    my @frames = (
+        qq{["EVENT",$ambiguous]},
+        JSON::encode_json(['EVENT', {%{$grant->to_hash}, sig => '0' x 128}]),
+        map { JSON::encode_json(['EVENT', $_->to_hash]) } ($note, $grant, $control, $control, $allowed, $denied)
+    );
+    push @frames, '["REQ","readback",{"kinds":[1,14142,9000,9002]}]';
+
+    my $client = AnyEvent::WebSocket::Client->new(timeout => 15);
+    my $conn   = $client->connect($url)->recv;
+    my $done   = AnyEvent->condvar;
+    my $timer  = AnyEvent->timer(after => 15, cb => sub { $done->send(0) });
+    my (@replies, @notices, @ids);
+    $conn->on(
+        each_message => sub {
+            my ($socket, $message) = @_;
+            my $frame = JSON::decode_json($message->body);
+            if ($frame->[0] eq 'OK') {
+                push @replies, [$frame->[1], $frame->[2] ? 1 : 0];
+                $socket->send(shift @frames);
+            } elsif ($frame->[0] eq 'NOTICE') {
+                push @notices, $frame->[1];
+                $socket->send(shift @frames);
+            } elsif ($frame->[0] eq 'EVENT') {
+                push @ids, $frame->[2]{id};
+            } elsif ($frame->[0] eq 'EOSE') {
+                $done->send(1);
+            }
+        }
+    );
+    $conn->send(shift @frames);
+    ok $done->recv, 'query finished after all publications';
+    $conn->close;
+    is scalar @notices, 1, 'one malformed frame';
+    like $notices[0], qr/^invalid: malformed/, 'duplicate JSON members rejected before dispatch';
+    my $expected_replies = [
+        [$grant->id,   0],
+        [$note->id,    $hosted],
+        [$grant->id,   $hosted],
+        [$control->id, $hosted],
+        [$control->id, $hosted],
+        [$allowed->id, $hosted],
+        [$denied->id,  0],
+    ];
+    is \@replies, $expected_replies, 'only the hosted path accepts the grant and applies it within the managed group';
+    my @expected = $hosted ? ($note->id, $grant->id, $control->id, $allowed->id) : ();
+    is [sort @ids], [sort @expected], 'readback contains each accepted ID exactly once';
+}
+
+for my $script (qw(overnet-relay.pl overnet-authority-relay.pl)) {
+    subtest "$script validates original frames and applies its own publication policy" => sub {
+        my $dir    = tempdir(CLEANUP => 1);
+        my $port   = _free_port();
+        my $health = File::Spec->catfile($dir, 'health.json');
+        my $proc   = _spawn_process($^X, File::Spec->catfile($code_root, 'bin', $script),
+            '--host', '127.0.0.1', '--port', $port, '--health-file', $health,);
+        eval {
+            _wait_for_health($health);
+            _check_publications($port, $script eq 'overnet-authority-relay.pl' ? 1 : 0);
+        };
+        my $error = $@;
+        _stop_process($proc);
+        die $error if $error;
+    };
+}
 
 subtest 'relay service wrapper writes health and logs' => sub {
     my $dir         = tempdir(CLEANUP => 1);

@@ -1,24 +1,10 @@
 package Overnet::Authority::HostedChannel::Transport;
 
 use strictures 2;
-use parent 'Net::Nostr::Relay';
-use JSON ();
-use Net::Nostr::Message;
+use parent 'Overnet::Relay::Transport';
 use Overnet::Core::Nostr::Event;
-use Overnet::Relay::Connection;
 
 our $VERSION = '0.001';
-
-sub _on_connection {
-    my ($self, $connection, $peer) = @_;
-    return $self->SUPER::_on_connection(
-        Overnet::Relay::Connection->new(
-            connection         => $connection,
-            max_message_length => $self->max_message_length
-        ),
-        $peer
-    );
-}
 
 sub _handle_event {
     my ($self, $connection_id, $event) = @_;
@@ -53,13 +39,13 @@ sub _handle_event {
             $error = 'unavailable: authority event was not retained';
         }
     }
-    $self->_connections->{$connection_id}->send(
-        Net::Nostr::Message->new(
-            type     => 'OK',
+    $self->_send_publish_result(
+        $self->_connections->{$connection_id},
+        {
             event_id => $event->id,
-            accepted => $error ? 0 : 1,
+            accepted => !$error,
             message  => $error || ($duplicate ? 'accepted: duplicate' : 'accepted: stored'),
-        )->serialize
+        }
     );
     return;
 }

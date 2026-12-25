@@ -10,7 +10,6 @@ use HTTP::Headers::Util qw(split_header_words);
 use JSON                ();
 use Encode              qw(decode FB_CROAK LEAVE_SRC);
 use Overnet::Relay::Store;
-use Overnet::Relay::Connection;
 use Socket      qw(MSG_PEEK);
 use URI::Escape qw(uri_unescape);
 
@@ -20,7 +19,7 @@ use Overnet::Core::Validator ();
 use Overnet::Relay::Info;
 use Overnet::Relay::ProfileContracts;
 
-extends 'Net::Nostr::Relay';
+extends 'Overnet::Relay::Transport';
 
 our $VERSION = '0.001';
 
@@ -145,17 +144,6 @@ sub _apply_profile_limit_defaults {
 }
 
 no Moo;
-
-sub _on_connection {
-    my ($self, $connection, $peer_host) = @_;
-    return $self->SUPER::_on_connection(
-        Overnet::Relay::Connection->new(
-            connection         => $connection,
-            max_message_length => $self->max_message_length,
-        ),
-        $peer_host
-    );
-}
 
 sub _constructor_args_hash {
     my (@args) = @_;
@@ -496,14 +484,7 @@ sub _handle_event {
         broadcast        => 1,
     );
 
-    $conn->send(
-        Net::Nostr::Message->new(
-            type     => 'OK',
-            event_id => $result->{event_id},
-            accepted => $result->{accepted} ? 1 : 0,
-            message  => $result->{message},
-        )->serialize
-    );
+    $self->_send_publish_result($conn, $result);
     return;
 }
 
