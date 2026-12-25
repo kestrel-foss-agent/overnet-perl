@@ -61,7 +61,9 @@ builder to select an admission policy.
 
 =head1 DIAGNOSTICS
 
-Malformed or oversized frames receive a NOTICE before event dispatch.
+Frames that fail the original size, JSON or event wire-type checks
+receive a C<NOTICE> before dispatch. Protocol errors detected later
+can produce other responses, such as C<CLOSED> for an invalid request.
 
 =head1 CONFIGURATION AND ENVIRONMENT
 
