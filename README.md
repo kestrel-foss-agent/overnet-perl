@@ -45,3 +45,7 @@ Third-party GitHub Actions are pinned to full commit SHAs, with release comments
 kept beside the pins for review. `t/github-actions-pinning.t` enforces that
 policy across every workflow, and Dependabot proposes weekly updates to the
 pinned references.
+
+## AI Usage
+
+Overnet is a human-led project developed extensively using AI agents.

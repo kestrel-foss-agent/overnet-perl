@@ -81,3 +81,7 @@ and projected bytes are different guarantees.
 
 This contract is for a trusted local helper and a bounded read-only integration.
 It is not a sandbox for third-party helper programs or a production mail recipe.
+
+## AI Usage
+
+Overnet is a human-led project developed extensively using AI agents.
