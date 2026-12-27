@@ -57,3 +57,7 @@ perl Makefile.PL && make test && make disttest
 The distribution suite checks SQLite token custody and PMilter’s byte-level
 callback behavior. The separate reference consumer lab runs real Postfix
 queue retries and mailbox readback.
+
+## AI Usage
+
+Overnet is a human-led project developed extensively using AI agents.

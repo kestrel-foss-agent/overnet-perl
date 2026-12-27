@@ -140,4 +140,4 @@ perl bin/overnet-release-gate.pl
 
 ## AI Usage
 
-This code was developed in part with AI tooling such as Claude Code and Codex. We want to be upfront about that.
+Overnet is a human-led project developed extensively using AI agents.
