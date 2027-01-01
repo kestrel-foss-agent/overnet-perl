@@ -43,7 +43,7 @@ is(
         'Cpanel::JSON::XS'     => '4.43',
         'CryptX'               => 0,
         'File::pushd'          => 0,
-        'IO::Socket::SSL'      => 0,
+        'IO::Socket::SSL'      => '2.100',
         'IPC::Run'             => 0,
         'JSON'                 => 0,
         'JSON::Schema::Modern' => 0,
