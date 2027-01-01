@@ -275,6 +275,61 @@ my $state_event = _create_overnet_event(
     body        => {text => 'Relay Topic'},
 );
 
+subtest 'local inventory ignores a filter limit without changing it' => sub {
+    my $relay = _build_relay();
+    $relay->store->store($_) for ($valid_event, $state_event);
+    my $filter = Net::Nostr::Filter->new(kinds => [7800, 37800], limit => 0);
+    is [sort map { $_->id } @{$relay->sync_seed_events($filter)}],
+        [sort ($valid_event->id, $state_event->id)], 'all visible events contribute to the inventory';
+    is $filter->limit, 0, 'the caller retains its filter limit';
+};
+
+subtest 'interrupted stored reads cannot produce successful completion' => sub {
+    my $relay  = _build_relay();
+    my $conn   = $relay->_connections->{1};
+    my $filter = Net::Nostr::Filter->new(kinds => [7800]);
+    my $ne     = Net::Nostr::Negentropy->new;
+    $ne->seal;
+
+    no warnings qw(redefine once);
+    local *Overnet::Relay::each_visible = sub {
+        my ($self, %args) = @_;
+        $args{emit}->($valid_event);
+        die "simulated store read interruption\n";
+    };
+
+    my $req_warnings = warnings { $relay->_handle_req(1, 'interrupted', $filter) };
+    like $req_warnings->[0], qr/REQ stored event query failed: simulated store read interruption/,
+        'REQ logs the local error';
+    my @req = map { Net::Nostr::Message->parse($_) } @{$conn->sent_messages};
+    is [map { $_->type } @req],  ['CLOSED'],    'interrupted REQ never completes or delivers its partial buffer';
+    is $req[0]->subscription_id, 'interrupted', 'failure matches the affected subscription';
+    is $req[0]->message, 'unavailable: stored event query failed', 'public outcome does not expose local error details';
+    ok !exists($relay->_subscriptions->{1}{interrupted}),       'failed subscription is removed';
+    ok !exists($relay->_sub_by_kind->{7800}{"1\0interrupted"}), 'failed subscription is no longer indexed';
+
+    my $neg_warnings = warnings {
+        $relay->_handle_neg_open(
+            1,
+            Net::Nostr::Message->new(
+                type            => 'NEG-OPEN',
+                subscription_id => 'interrupted-neg',
+                filter          => $filter,
+                neg_msg         => $ne->initiate,
+            ),
+        );
+    };
+    like $neg_warnings->[0], qr/NEG-OPEN stored event query failed: simulated store read interruption/,
+        'NEG-OPEN logs the local error';
+    my @all = map { Net::Nostr::Message->parse($_) } @{$conn->sent_messages};
+    is [map { $_->type } @all],   [qw(CLOSED NEG-ERR)], 'interrupted inventory cannot negotiate a partial result';
+    is $all[-1]->subscription_id, 'interrupted-neg',    'reconciliation failure matches its request';
+    is $all[-1]->message,         'unavailable: stored event query failed', 'reconciliation hides local diagnostics';
+    ok !exists($relay->_neg_sessions->{1}{'interrupted-neg'}), 'failed reconciliation creates no session';
+    like dies { $relay->sync_seed_events($filter) }, qr/simulated store read interruption/,
+        'in-process callers receive a failure instead of partial inventory';
+};
+
 subtest 'object-read endpoint returns current state view' => sub {
     my $relay = _build_relay();
     $relay->store->store($state_event);
@@ -303,6 +358,7 @@ subtest 'supports negentropy reconciliation with mirror-tag filters' => sub {
 
     my $filter = Net::Nostr::Filter->new(
         kinds => [37800],
+        limit => 0,
         '#t'  => ['chat.topic'],
         '#o'  => ['chat.channel'],
         '#d'  => ['irc:local:#overnet'],
@@ -321,7 +377,7 @@ subtest 'supports negentropy reconciliation with mirror-tag filters' => sub {
 
     my ($next, $have, $need) = $ne->reconcile($neg_msg->neg_msg);
     is $have, [],                 'empty client has nothing the relay lacks';
-    is $need, [$state_event->id], 'relay reports the state event as needed';
+    is $need, [$state_event->id], 'relay reports the state event as needed despite the filter limit';
 };
 
 subtest 'HTTP response writes fail on zero-byte syswrite' => sub {
