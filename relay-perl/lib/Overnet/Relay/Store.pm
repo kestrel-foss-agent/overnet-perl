@@ -7,13 +7,40 @@ use JSON ();
 
 our $VERSION = '0.001';
 
-sub _check_acceptance {
+sub configured {
+    my ($class, %args) = @_;
+    my $backend = $args{backend}
+        // (defined $args{store_file} ? 'file' : defined $args{database} ? 'sqlite' : 'memory');
+    if ($backend eq 'sqlite') {
+        croak 'store_file cannot be combined with SQLite' if defined $args{store_file};
+        require Overnet::Relay::Store::SQLite;
+        return Overnet::Relay::Store::SQLite->new(database => $args{database});
+    }
+    if ($backend eq 'memory') {
+        croak 'memory storage cannot use a database or store_file'
+            if defined $args{database} || defined $args{store_file};
+        return $class->new;
+    }
+    if ($backend eq 'file') {
+        croak 'legacy store_file cannot be combined with a database' if defined $args{database};
+        require Overnet::Relay::Store::File;
+        return Overnet::Relay::Store::File->new(path => $args{store_file});
+    }
+    croak 'unknown relay storage backend';
+}
+
+sub check_acceptance {
     my ($self, $accepted_at, $assignment_id) = @_;
     croak 'Invalid acceptance time' if defined($accepted_at) && (ref($accepted_at) || $accepted_at !~ /\A[0-9]+\z/mxs);
     croak 'Invalid acceptance assignment'
         if defined($assignment_id)
         && (!defined($accepted_at) || ref($assignment_id) || $assignment_id !~ /\A[0-9a-f]{64}\z/mxs);
     return;
+}
+
+sub _check_acceptance {
+    my ($self, @args) = @_;
+    return $self->check_acceptance(@args);
 }
 
 sub store {
@@ -105,6 +132,14 @@ markers for discarded state and removals. Markers prevent object reads from
 resurrecting older state when evidence is missing. The file store persists them.
 
 =head1 SUBROUTINES/METHODS
+
+=head2 configured
+
+Constructs the selected SQLite, memory or explicitly selected legacy file store.
+
+=head2 check_acceptance
+
+Validates local admission evidence before storing.
 
 =head2 store
 

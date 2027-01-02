@@ -38,16 +38,29 @@ sub _spawn_relay_process {
     my (%args) = @_;
     my $stderr = gensym();
     my $pid    = open3(
-        my $stdin,                               my $stdout,
-        $stderr,                                 $^X,
-        $relay_script,                           '--host',
-        '127.0.0.1',                             '--port',
-        $args{port},                             '--name',
-        'Overnet Live Relay',                    '--description',
-        'Live relay test process',               '--software',
-        'https://example.invalid/overnet-relay', '--version',
-        '0.1.0-test',                            '--max-negentropy-sessions',
-        4, (defined $args{store_file} ? ('--store-file', $args{store_file}) : ()),
+        my $stdin,
+        my $stdout,
+        $stderr, $^X,
+        $relay_script,
+        '--host',
+        '127.0.0.1',
+        '--port',
+        $args{port},
+        '--name',
+        'Overnet Live Relay',
+        '--description',
+        'Live relay test process',
+        '--software',
+        'https://example.invalid/overnet-relay',
+        '--version',
+        '0.1.0-test',
+        '--max-negentropy-sessions',
+        4,
+        (
+              defined $args{store_file} ? ('--store-file', $args{store_file})
+            : defined $args{database}   ? ('--database', $args{database})
+            :                             ('--store-backend', 'memory')
+        ),
         (defined $args{max_events} ? ('--max-events', $args{max_events}) : ()),
     );
 
@@ -364,12 +377,12 @@ subtest 'relay process serves live object reads over HTTP' => sub {
 };
 
 subtest 'relay process persists live object state across restart and suppresses duplicate replay' => sub {
-    my $tmpdir     = tempdir(CLEANUP => 1);
-    my $store_file = File::Spec->catfile($tmpdir, 'relay-store.json');
-    my $port       = _free_port();
-    my $proc       = _spawn_relay_process(
-        port       => $port,
-        store_file => $store_file,
+    my $tmpdir   = tempdir(CLEANUP => 1);
+    my $database = File::Spec->catfile($tmpdir, 'relay-store.sqlite');
+    my $port     = _free_port();
+    my $proc     = _spawn_relay_process(
+        port     => $port,
+        database => $database,
     );
     eval {
         _wait_for_relay_ready($port);
@@ -406,8 +419,8 @@ subtest 'relay process persists live object state across restart and suppresses 
         undef $proc;
 
         $proc = _spawn_relay_process(
-            port       => $port,
-            store_file => $store_file,
+            port     => $port,
+            database => $database,
         );
         _wait_for_relay_ready($port);
 

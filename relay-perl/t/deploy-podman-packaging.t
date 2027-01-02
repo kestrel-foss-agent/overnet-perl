@@ -96,8 +96,12 @@ for my $ignore_file ($dockerignore, $containerignore) {
 # The CI verification (build + smoke run + Quadlet check) must be present and
 # runnable. These assert existence and wiring, not the scripts' contents, so the
 # checks survive edits to how the verification works.
-ok -f $smoke_test && -s $smoke_test,                 'smoke-test script exists and is non-empty';
-ok -x $smoke_test,                                   'smoke-test script is executable';
+ok -f $smoke_test && -s $smoke_test,                            'smoke-test script exists and is non-empty';
+ok -x $smoke_test,                                              'smoke-test script is executable';
+ok -f File::Spec->catfile($podman_dir, 'smoke-persistence.pl'), 'smoke persistence client exists';
+like _slurp($smoke_test),
+    qr{podman\s+exec.*?publish.*?podman\s+stop.*?podman\s+rm.*?start_container.*?podman\s+exec.*?query}msx,
+    'smoke tests publish before replacement and retrieve afterward';
 ok -f $quadlet_check && -s $quadlet_check,           'quadlet-check script exists and is non-empty';
 ok -x $quadlet_check,                                'quadlet-check script is executable';
 ok -f $tag_digest && -s $tag_digest,                 'registry tag lookup script exists and is non-empty';
@@ -405,6 +409,9 @@ like $runtime_assembler // q{}, qr{chroot\s+/runtime-root\s+/usr/bin/perl\s+\x{5
        -e\s+'IO::Socket::SSL->VERSION\("2[.]100"\);\s+JSON::Schema::Corvus->VERSION\("v0[.]1[.]2"\) }mx,
     'assembled runtime loads the fixed TLS dependency and Corvus with the relay modules';
 like $runtime_assembler // q{},
+    qr{-MDBI\s+-MDBD::SQLite\s+-MNet::Nostr::RelayStore::SQLite.*?SELECT\s+sqlite_version\(\)}msx,
+    'runtime loads SQLite store and reports the actual embedded database engine version';
+like $runtime_assembler // q{},
 qr{unexpected\s+schema\s+validator\s+runtime\s+inventory.*?JSON-Schema-Corvus.*?JSON-Schema-Modern.*?Mojolicious}msx,
     'assembled runtime SBOM must include Corvus and exclude the test-only distributions';
 like $runtime_assembler // q{}, qr{test-only\s+schema\s+validator\s+or\s+Mojolicious\s+in\s+runtime
@@ -494,7 +501,7 @@ like $container_unit_text, qr{^Volume=overnet-relay\.volume:}mx,
     'Quadlet unit mounts the store volume by the .volume unit file name';
 like $container_unit_text, qr{^PublishPort=127\.0\.0\.1:7447:7447}mx,
     'Quadlet unit publishes the listener on loopback by default';
-like $container_unit_text, qr{--store-file\s+/var/lib/overnet/relay/store\.json}mx,
+like $container_unit_text, qr{--database\s+/var/lib/overnet/relay/store\.sqlite}mx,
     'Quadlet unit points the store file at the mounted volume';
 like $container_unit_text, qr{--health-file\s+/var/lib/overnet/relay/health\.json}mx,
     'Quadlet unit configures a health file on the mounted volume';
@@ -592,7 +599,7 @@ like $authority_unit_text, qr{^Exec=authority\b}mx,
     'authority relay selects the authority role through the image entrypoint';
 like $authority_unit_text, qr{^Volume=overnet-authority-relay\.volume:/var/lib/overnet/authority-relay:}mx,
     'authority relay mounts its own store volume by the .volume unit file name';
-like $authority_unit_text, qr{--store-file\s+/var/lib/overnet/authority-relay/}mx,
+like $authority_unit_text, qr{--database\s+/var/lib/overnet/authority-relay/store[.]sqlite}mx,
     'authority relay keeps its store on the mounted volume';
 like $authority_unit_text, qr{^HealthCmd=}mx, 'authority relay defines a health check';
 like $authority_unit_text,

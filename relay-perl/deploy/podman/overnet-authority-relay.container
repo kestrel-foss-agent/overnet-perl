@@ -34,7 +34,7 @@ PidsLimit=256
 # Persistent event store. The reference must match the sibling unit's file name
 # (overnet-authority-relay.volume); that unit sets
 # VolumeName=overnet-authority-relay-store, so the actual podman volume is named
-# overnet-authority-relay-store. The mount path matches --store-file below.
+# overnet-authority-relay-store. The mount path matches --database below.
 Volume=overnet-authority-relay.volume:/var/lib/overnet/authority-relay:Z
 
 # Publish the WebSocket listener on loopback only. Front it with a
@@ -57,7 +57,7 @@ Exec=authority \
   --port 7448 \
   --relay-url ws://127.0.0.1:7448 \
   --grant-kind 14142 \
-  --store-file /var/lib/overnet/authority-relay/store.json \
+  --database /var/lib/overnet/authority-relay/store.sqlite \
   --health-file /var/lib/overnet/authority-relay/health.json
 
 # Liveness probe: the authority relay's WebSocket listener must accept a TCP

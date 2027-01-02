@@ -56,7 +56,8 @@ my $relay_help = _run_help($^X, $relay_service_script);
 is $relay_help->{exit_code}, 0, 'relay service wrapper help exits cleanly';
 like $relay_help->{stdout}, qr/--health-file\b/mx,    'relay service wrapper exposes --health-file';
 like $relay_help->{stdout}, qr/--log-file\b/mx,       'relay service wrapper exposes --log-file';
-like $relay_help->{stdout}, qr/--store-file\b/mx,     'relay service wrapper exposes --store-file';
+like $relay_help->{stdout}, qr/--store-file\b/mx,     'relay service wrapper exposes explicit legacy --store-file';
+like $relay_help->{stdout}, qr/--database\b/mx,       'relay service wrapper exposes SQLite --database';
 like $relay_help->{stdout}, qr/--max-events\b/mx,     'relay service wrapper exposes the retention limit';
 like $relay_help->{stdout}, qr/--service-policy\b/mx, 'relay service wrapper exposes service-policy controls';
 
@@ -84,7 +85,7 @@ like $irc_unit_text, qr/--health-file/mx,                            'IRC unit c
 like $irc_unit_text, qr/--log-file/mx,                               'IRC unit configures a log file';
 
 my $relay_env_text = _slurp($relay_env);
-like $relay_env_text, qr/OVERNET_RELAY_STORE_FILE=/mx,             'relay env example exposes store path';
+like $relay_env_text, qr/OVERNET_RELAY_DATABASE=/mx,               'relay env example exposes store path';
 like $relay_env_text, qr/^OVERNET_RELAY_MAX_EVENTS=10000$/mx,      'relay env example exposes the event budget';
 like $relay_env_text, qr/OVERNET_RELAY_LOG_FILE=/mx,               'relay env example exposes log path';
 like $relay_env_text, qr/OVERNET_RELAY_HEALTH_FILE=/mx,            'relay env example exposes health path';

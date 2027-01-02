@@ -31,6 +31,8 @@ GetOptions(
     'relay-url=s'          => \$opt{relay_url},
     'grant-kind=i'         => \$opt{grant_kind},
     'store-file=s'         => \$opt{store_file},
+    'store-backend=s'      => \$opt{store_backend},
+    'database=s'           => \$opt{database},
     'max-content-events=i' => \$opt{max_content_events},
     'snapshot-pubkey=s'    => \@snapshot_pubkeys,
     'health-file=s'        => \$health_file,
@@ -77,10 +79,15 @@ if (defined $log_file) {
     select((select(STDERR), $| = 1)[0]);
 }
 
+my $backend = $opt{store_backend} // (defined $opt{store_file} ? 'file' : 'sqlite');
+$opt{database} //= 'authority-relay.sqlite' if $backend eq 'sqlite';
+
 my $relay = build_authoritative_relay(
     relay_url        => $relay_url,
     grant_kind       => 0 + $opt{grant_kind},
     snapshot_pubkeys => \@snapshot_pubkeys,
+    store_backend    => $backend,
+    database         => $opt{database},
     (defined $opt{store_file}         ? (store_file         => $opt{store_file})         : ()),
     (defined $opt{max_content_events} ? (max_content_events => $opt{max_content_events}) : ()),
 );
@@ -180,7 +187,9 @@ Usage: overnet-authority-relay.pl [options]
   --port PORT
   --relay-url URL
   --grant-kind KIND
-  --store-file PATH
+  --store-backend sqlite|memory    default sqlite
+  --database PATH                  default authority-relay.sqlite
+  --store-file PATH                explicit legacy JSON append log
   --max-content-events N     evict older ordinary content above N events (opt-in)
                              retain group state, snapshots and grants separately
   --snapshot-pubkey PUBKEY   trusted snapshot signer (repeatable, none by default)

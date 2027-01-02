@@ -35,13 +35,14 @@ sub _spawn_relay_process {
     my (%args)  = @_;
     my $stderr  = gensym();
     my @command = (
-        $^X,             $relay_script,
-        '--host',        '127.0.0.1',
-        '--port',        $args{port},
-        '--name',        'Overnet Relay Ops Test',
-        '--description', 'Relay ops live tests',
-        '--software',    'https://example.invalid/overnet-relay',
-        '--version',     '0.1.0-test',
+        $^X,               $relay_script,
+        '--host',          '127.0.0.1',
+        '--port',          $args{port},
+        '--name',          'Overnet Relay Ops Test',
+        '--description',   'Relay ops live tests',
+        '--software',      'https://example.invalid/overnet-relay',
+        '--version',       '0.1.0-test',
+        '--store-backend', 'memory',
     );
     push @command, @{$args{extra_args} || []};
 

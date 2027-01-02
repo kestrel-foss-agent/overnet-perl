@@ -19,16 +19,17 @@ WriteMakefile(
         'ExtUtils::MakeMaker' => 0,
     },
     PREREQ_PM => {
-        'AnyEvent'          => 0,
-        'HTTP::Message'     => 0,
-        'JSON'              => 0,
-        'Moo'               => 0,
-        'Net::Nostr'        => '2.004000',
-        'Net::Nostr::Relay' => '1.004000',
-        'Overnet'           => 0.001,
-        'Package::Stash'    => 0,
-        'URI'               => 0,
-        'strictures'        => 2,
+        'AnyEvent'                       => 0,
+        'HTTP::Message'                  => 0,
+        'JSON'                           => 0,
+        'Moo'                            => 0,
+        'Net::Nostr'                     => '2.004000',
+        'Net::Nostr::Relay'              => '1.004000',
+        'Net::Nostr::RelayStore::SQLite' => '0.001000',
+        'Overnet'                        => 0.001,
+        'Package::Stash'                 => 0,
+        'URI'                            => 0,
+        'strictures'                     => 2,
     },
     TEST_REQUIRES => {
         'AnyEvent::WebSocket::Client' => 0,
@@ -49,6 +50,7 @@ WriteMakefile(
                 t/relay-info.t
                 t/relay-profile-contracts.t
                 t/relay-store-file.t
+                t/relay-store-sqlite.t
                 t/relay-sync-config.t
                 t/relay.t
                 t/repo-split.t

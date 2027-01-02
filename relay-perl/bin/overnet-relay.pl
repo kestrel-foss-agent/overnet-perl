@@ -8,7 +8,7 @@ use Getopt::Long   qw(GetOptions);
 use JSON           ();
 
 use Overnet::Relay::Deploy;
-use Overnet::Relay::Store::File;
+use Overnet::Relay::Store;
 
 my %opt = (
     host                    => '127.0.0.1',
@@ -67,6 +67,8 @@ GetOptions(
     'shutdown-timeout=i'        => \$opt{shutdown_timeout},
     'service-policy=s'          => \@service_policy_args,
     'store-file=s'              => \$opt{store_file},
+    'store-backend=s'           => \$opt{store_backend},
+    'database=s'                => \$opt{database},
     'health-file=s'             => \$health_file,
     'log-file=s'                => \$log_file,
     'help'                      => \$help,
@@ -114,13 +116,14 @@ if (defined $log_file) {
 }
 
 my %relay_args = %opt;
-if (defined $relay_args{store_file}) {
-    die "--store-file must be a non-empty string\n"
-        if ref($relay_args{store_file}) || $relay_args{store_file} eq '';
-    $relay_args{store} = Overnet::Relay::Store::File->new(path => delete $relay_args{store_file},);
-} else {
-    delete $relay_args{store_file};
-}
+my $backend    = delete $relay_args{store_backend} // (defined $relay_args{store_file} ? 'file' : 'sqlite');
+my $database   = delete $relay_args{database};
+$database //= 'relay.sqlite' if $backend eq 'sqlite';
+$relay_args{store} = Overnet::Relay::Store->configured(
+    backend    => $backend,
+    database   => $database,
+    store_file => delete $relay_args{store_file},
+);
 if (@service_policy_args) {
     $relay_args{service_policies} = _parse_service_policies(@service_policy_args);
 }
@@ -281,7 +284,9 @@ Usage: overnet-relay.pl [options]
   --idle-timeout SECONDS
   --shutdown-timeout SECONDS
   --service-policy NAME=VALUE
-  --store-file PATH
+  --store-backend sqlite|memory    default sqlite
+  --database PATH                  default relay.sqlite
+  --store-file PATH                explicit legacy JSON append log
   --health-file PATH
   --log-file PATH
   --help

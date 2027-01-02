@@ -6,8 +6,8 @@
 # and health command declared in a Quadlet .container unit -- read out of that
 # unit at run time rather than duplicated here -- so editing the unit
 # automatically changes what this test exercises. It asserts only observable
-# outcomes: the relay starts, listens, reports ready, and its health command
-# passes. The same script drives every relay flavor built from this image;
+# outcomes: the relay starts, listens, reports ready, passes health,
+# accepts a signed record and retrieves that exact record after replacement. The same script drives every relay flavor built from this image;
 # retuning a unit does not require editing it.
 #
 # Usage: smoke-test.sh IMAGE [UNIT]
@@ -61,56 +61,85 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "smoke-test: starting $IMAGE with the unit's own arguments"
-# Mount a fresh named volume where the unit points its store, exercising the
-# first-mount ownership (copy-up) path the real deployment relies on.
-podman run --detach \
-  --name "$name" \
-  --publish "$publish" \
-  --volume "$volume:$mount_path" \
-  "${podman_extra[@]}" \
-  --health-cmd="$health_cmd" \
-  "$IMAGE" "${run_args[@]}" >/dev/null
+start_container() {
+  echo "smoke-test: starting $IMAGE with the unit's own arguments"
+  # Mount a fresh named volume where the unit points its store, exercising the
+  # first-mount ownership (copy-up) path the real deployment relies on.
+  podman run --detach \
+    --name "$name" \
+    --publish "$publish" \
+    --volume "$volume:$mount_path" \
+    "${podman_extra[@]}" \
+    --health-cmd="$health_cmd" \
+    "$IMAGE" "${run_args[@]}" >/dev/null
+}
 
 # --- wait for the listener, failing fast if the container dies ---------------
 
-deadline=$(( SECONDS + 90 ))
-until timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null; do
-  if [[ "$(podman inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)" != true ]]; then
-    echo "smoke-test: container exited before it listened on $port" >&2
+wait_ready() {
+  deadline=$(( SECONDS + 90 ))
+  until timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null; do
+    if [[ "$(podman inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)" != true ]]; then
+      echo "smoke-test: container exited before it listened on $port" >&2
+      exit 1
+    fi
+    if (( SECONDS > deadline )); then
+      echo "smoke-test: timed out waiting for the relay to listen on $port" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+  echo "smoke-test: relay is listening on 127.0.0.1:$port"
+
+  # --- confirm the entrypoint's documented ready state and the health command --
+
+  # The listener can accept connections a moment before the entrypoint's ready
+  # timer prints its marker, so poll for it rather than checking once. Both the
+  # generic and authority entrypoints print "...relay.health ... ready".
+  ready_deadline=$(( SECONDS + 30 ))
+  until podman logs "$name" 2>&1 | grep -q 'relay.health.*ready'; do
+    if [[ "$(podman inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)" != true ]]; then
+      echo "smoke-test: container exited before reporting readiness" >&2
+      exit 1
+    fi
+    if (( SECONDS > ready_deadline )); then
+      echo "smoke-test: relay never reported readiness" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "smoke-test: relay reported ready"
+
+  if ! podman healthcheck run "$name"; then
+    echo "smoke-test: the unit's health command failed against the running relay" >&2
     exit 1
   fi
-  if (( SECONDS > deadline )); then
-    echo "smoke-test: timed out waiting for the relay to listen on $port" >&2
-    exit 1
-  fi
-  sleep 2
+  echo "smoke-test: health command passed"
+}
+
+start_container
+wait_ready
+
+# Both deployed roles use their real listener and their own accepted event
+# kind. Use the runtime's client library instead of adding host dependencies.
+role="${run_args[0]}"
+relay_url="ws://127.0.0.1:$port"
+grant_kind=14142
+for ((i=1; i < ${#run_args[@]}; i++)); do
+  case "${run_args[i]}" in
+    --relay-url) relay_url="${run_args[i+1]}" ;;
+    --grant-kind) grant_kind="${run_args[i+1]}" ;;
+  esac
 done
-echo "smoke-test: relay is listening on 127.0.0.1:$port"
+id="$(timeout 20 podman exec -i "$name" /usr/bin/perl - publish "ws://127.0.0.1:$port" "$role" "$relay_url" "$grant_kind" < "$HERE/smoke-persistence.pl")"
+[[ "$id" =~ ^[0-9a-f]{64}$ ]] || { echo "smoke-test: publication did not return an ID" >&2; exit 1; }
+echo "smoke-test: accepted event $id"
 
-# --- confirm the entrypoint's documented ready state and the health command --
-
-# The listener can accept connections a moment before the entrypoint's ready
-# timer prints its marker, so poll for it rather than checking once. Both the
-# generic and authority entrypoints print "...relay.health ... ready".
-ready_deadline=$(( SECONDS + 30 ))
-until podman logs "$name" 2>&1 | grep -q 'relay.health.*ready'; do
-  if [[ "$(podman inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)" != true ]]; then
-    echo "smoke-test: container exited before reporting readiness" >&2
-    exit 1
-  fi
-  if (( SECONDS > ready_deadline )); then
-    echo "smoke-test: relay never reported readiness" >&2
-    exit 1
-  fi
-  sleep 1
-done
-echo "smoke-test: relay reported ready"
-
-if ! podman healthcheck run "$name"; then
-  echo "smoke-test: the unit's health command failed against the running relay" >&2
-  exit 1
-fi
-echo "smoke-test: health command passed"
+podman stop --time 10 "$name" >/dev/null
+podman rm "$name" >/dev/null
+start_container
+wait_ready
+timeout 20 podman exec -i "$name" /usr/bin/perl - query "ws://127.0.0.1:$port" "$role" "$relay_url" "$grant_kind" "$id" < "$HERE/smoke-persistence.pl"
+echo "smoke-test: exact event retrieved after container replacement"
 
 echo "smoke-test: PASS"

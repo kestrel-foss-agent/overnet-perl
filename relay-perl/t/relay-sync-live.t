@@ -3,6 +3,7 @@ use strictures 2;
 use AnyEvent;
 use AnyEvent::WebSocket::Client;
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin;
 use IO::Socket::INET;
 use IPC::Open3 qw(open3);
@@ -34,9 +35,10 @@ sub _free_port {
 }
 
 sub _spawn_relay_process {
-    my (%args) = @_;
-    my $stderr = gensym();
-    my $pid    = open3(
+    my (%args)   = @_;
+    my $stderr   = gensym();
+    my $database = File::Spec->catfile(tempdir(CLEANUP => 1), 'relay.sqlite');
+    my $pid      = open3(
         my $stdin,                               my $stdout,
         $stderr,                                 $^X,
         $relay_script,                           '--host',
@@ -51,7 +53,8 @@ sub _spawn_relay_process {
         100,                                     '--max-subscriptions',
         8,                                       '--max-message-length',
         65536,                                   '--max-content-length',
-        32768,
+        32768,                                   '--database',
+        $database,
     );
 
     close $stdin;

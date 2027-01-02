@@ -16,7 +16,7 @@ ExecStart=overnet-relay-service.pl \
   --version ${OVERNET_RELAY_VERSION} \
   --relay-profile ${OVERNET_RELAY_PROFILE} \
   --max-events ${OVERNET_RELAY_MAX_EVENTS} \
-  --store-file ${OVERNET_RELAY_STORE_FILE} \
+  --database ${OVERNET_RELAY_DATABASE} \
   --health-file ${OVERNET_RELAY_HEALTH_FILE} \
   --log-file ${OVERNET_RELAY_LOG_FILE} \
   --max-connections-per-ip ${OVERNET_RELAY_MAX_CONNECTIONS_PER_IP} \

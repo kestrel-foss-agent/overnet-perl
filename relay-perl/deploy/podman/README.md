@@ -261,7 +261,7 @@ Commonly adjusted arguments:
 | `--max-connections-per-ip` | Per-IP connection cap. |
 | `--event-rate-limit` | Publish rate limit as `COUNT/SECONDS`. |
 | `--service-policy NAME=VALUE` | Per-operation access policy (`publish`, `query`, `subscribe`, `sync`, `object_read`). |
-| `--store-file` | Store path; must stay inside the mounted volume. |
+| `--database` | SQLite database path; must stay inside the mounted volume. |
 
 Run `podman run --rm quay.io/overnet/relay:main relay --help` for the full
 argument list. Replace `relay` with `authority` for the authority relay.
@@ -269,7 +269,7 @@ argument list. Replace `relay` with `authority` for the authority relay.
 ## Persistence
 
 The event store lives in the `overnet-relay-store` named volume, mounted at
-`/var/lib/overnet/relay`. The store file is append-structured JSON lines and
+`/var/lib/overnet/relay`. The SQLite database contains events and local admission evidence and
 survives container restarts, rebuilds, and image updates. To inspect or back
 it up:
 
@@ -277,9 +277,10 @@ it up:
 podman volume inspect overnet-relay-store
 ```
 
-Reserve extra space for log compaction. The event limit preserves existing
-records even when lowered. `overnet-relay-backup.pl` creates an owner-only
-plaintext copy in trusted storage. Pause writes for a consistent snapshot.
+Reserve extra space for the database journal and backups. The event limit preserves existing
+records even when lowered. Stop the relay before taking a quiescent database
+backup, and restore using a separate path in trusted private storage. The
+legacy append-log backup helper is not a SQLite backup tool.
 See the [replication and recovery notes](../../README.md#replication-and-recovery)
 before restoring a backup or sharing inventory with a peer.
 

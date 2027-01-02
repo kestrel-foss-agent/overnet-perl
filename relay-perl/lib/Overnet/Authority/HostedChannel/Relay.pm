@@ -10,12 +10,12 @@ our $VERSION   = '0.001';
 our @EXPORT_OK = qw(build_authoritative_relay);
 
 use Net::Nostr::Group;
+use Net::Nostr::Filter;
 use Net::Nostr::Deletion;
 use Overnet::Authority::HostedChannel::Transport;
 use Overnet::Relay::Store;
 use Overnet::Authority::Delegation;
 use Overnet::Authority::HostedChannel ();
-use Overnet::Relay::Store::File;
 
 my %AUTHORITATIVE_CONTROL_KIND = map { $_ => 1 } (9_000, 9_001, 9_002, 9_009, 9_021, 9_022);
 my %GROUP_SNAPSHOT_KIND        = map { $_ => 1 } (39_000, 39_001, 39_002, 39_003);
@@ -73,31 +73,43 @@ sub build_authoritative_relay {
                 return @decision if @decision;
                 return _reject('unavailable: named authorization failed');
             }
+            if ($relay->store->isa('Overnet::Relay::Store::SQLite')) {
+                my @decision = eval { _authorize_event(%admission) };
+                return @decision if @decision;
+                return _reject('unavailable: authority authorization failed');
+            }
             return _authorize_event(%admission);
         },
     );
 
     if ($args{store}) {
         $relay_args{store} = $args{store};
-    } elsif (defined $args{store_file}) {
-        $relay_args{store} = Overnet::Relay::Store::File->new(path => $args{store_file},);
+    } else {
+        $relay_args{store} = Overnet::Relay::Store->configured(
+            backend    => $args{store_backend},
+            database   => $args{database},
+            store_file => $args{store_file},
+        );
     }
 
-    $relay_args{store} //= Overnet::Relay::Store->new;
     my $retained_content = _retained_content($relay_args{store}, \%args);
     $relay                         = Overnet::Authority::HostedChannel::Transport->new(%relay_args);
     $relay->{authority_grant_kind} = 0 + $args{grant_kind};
     $relay->{authority_clock}      = $clock;
-    $relay->{authority_on_stored}  = sub {
-        my ($event) = @_;
-        _retain_content(
-            relay              => $relay,
-            retained_content   => $retained_content,
-            max_content_events => $args{max_content_events},
-            grant_kind         => $args{grant_kind},
-            event              => $event
-        );
-    };
+    if ($relay_args{store}->can('retain_content')) {
+        $relay->{authority_max_content_events} = $args{max_content_events};
+    } else {
+        $relay->{authority_on_stored} = sub {
+            my ($event) = @_;
+            _retain_content(
+                relay              => $relay,
+                retained_content   => $retained_content,
+                max_content_events => $args{max_content_events},
+                grant_kind         => $args{grant_kind},
+                event              => $event
+            );
+        };
+    }
     my $result = $relay;
     weaken($relay);
     return $result;
@@ -109,10 +121,16 @@ sub _retained_content {
         if $store->can('max_events') && defined $store->max_events;
     croak 'named admission requires a store with acceptance evidence'
         if $args->{naming} && !$store->can('acceptance_for');
+    if ($store->can('configure_content_retention')) {
+        croak 'named authority history requires named admission' if !$args->{naming} && $store->has_named_receipts;
+        $store->configure_content_retention($args->{max_content_events},
+            sub { is_authoritative_kind($_[0]->kind, $args->{grant_kind}) });
+        return;
+    }
     my @content;
     for my $event (reverse @{$store->all_events || []}) {
         if (!is_authoritative_kind($event->kind, $args->{grant_kind})) {
-            push @content, $event->id;
+            if (defined $args->{max_content_events}) { push @content, $event->id; }
         } elsif (!$args->{naming} && $store->can('acceptance_for')) {
             my $receipt = $store->acceptance_for($event->id);
             croak 'named authority history requires named admission' if $receipt && defined $receipt->{assignment_id};
@@ -1026,6 +1044,23 @@ sub _group_events {
 sub _group_event_candidates {
     my ($store, $group_id) = @_;
 
+    if (blessed($store) && $store->isa('Overnet::Relay::Store::SQLite')) {
+        my %candidate_kinds = (%GROUP_EVENT_KIND, %GROUP_SNAPSHOT_KIND);
+        my @candidates;
+        my %seen;
+        for my $binding_tag (qw(h d)) {
+            my $next = $store->history_cursor(
+                Net::Nostr::Filter->new(
+                    kinds           => [sort { $a <=> $b } keys %candidate_kinds],
+                    "#$binding_tag" => [$group_id],
+                )
+            );
+            while (my $event = $next->()) {
+                if (!$seen{$event->id}++) { push @candidates, $event; }
+            }
+        }
+        return @candidates;
+    }
     my $indexed =
            blessed($store)
         && $store->isa('Net::Nostr::RelayStore')

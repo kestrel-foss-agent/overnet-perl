@@ -28,7 +28,7 @@ sub relay {
     return build_authoritative_relay(
         relay_url  => 'ws://authority.test',
         grant_kind => 14142,
-        store_file => "$directory/store.json",
+        database   => "$directory/store.sqlite",
         clock      => sub {$now}
     );
 }
@@ -120,9 +120,10 @@ subtest 'Nostr deletion and blanket eviction cannot discard authority history' =
     ok !$relay->store->get_by_id($ordinary->id), 'ordinary deletion takes effect';
 };
 
-subtest 'same URL hosting move retains signed state and requires a fresh session' => sub {
-    my $clock = $expires - 60;
-    my $url   = 'ws://authority.test';
+sub _named_move {
+    my ($backend) = @_;
+    my $clock     = $expires - 60;
+    my $url       = 'ws://authority.test';
     my ($old, $new) = ('a' x 64, 'b' x 64);
 
     # The destination previously signed a delegated 39000. Changing the
@@ -142,11 +143,12 @@ subtest 'same URL hosting move retains signed state and requires a fresh session
         resolve        => sub { return $route },
         activation_for => sub { my ($group, $id) = @_; return $sessions{$group}{$id} },
     };
-    my %base = (relay_url => $url, grant_kind => 14142, clock => sub {$clock}, naming => $naming);
-    my $path = "$directory/named.json";
-    my $open = sub {
+    my %base    = (relay_url => $url, grant_kind => 14142, clock => sub {$clock}, naming => $naming);
+    my $path    = "$directory/named.$backend";
+    my %storage = $backend eq q{sqlite} ? (database => $path) : (store_file => $path);
+    my $open    = sub {
         my ($key, @options) = @_;
-        return build_authoritative_relay(%base, snapshot_pubkeys => [$key->pubkey_hex], store_file => $path, @options);
+        return build_authoritative_relay(%base, snapshot_pubkeys => [$key->pubkey_hex], %storage, @options);
     };
     for my $invalid (undef, [], {}, {resolve => sub { }}) {
         like dies { $open->($source, naming => $invalid) }, qr/naming requires/,
@@ -208,7 +210,8 @@ subtest 'same URL hosting move retains signed state and requires a fresh session
     ok publish($host, $original_snapshot)->[2], 'assigned snapshot identity accepted';
     is $host->store->acceptance_for($accepted->id)->{assignment_id}, $old, 'original assignment recorded';
     ++$clock;
-    my $restrict = action(kind => 9002, created_at => $clock, extra_tags => [['closed'], [ban => '*!*@banned.test']]);
+    my $restrict =
+        action(kind => 9002, created_at => $clock, extra_tags => [['closed'], [ban => '*!*@banned.test']]);
     ok publish($host, $restrict)->[2], 'operator closes the group and applies a ban before moving';
     my $state = sub {
         my ($signer) = @_;
@@ -254,7 +257,7 @@ subtest 'same URL hosting move retains signed state and requires a fresh session
     };
     ok !publish($host, $old_write)->[2], 'source cannot use a route that selects another authority';
     undef $host;
-    like dies { build_authoritative_relay(relay_url => $url, grant_kind => 14142, store_file => $path) },
+    like dies { build_authoritative_relay(relay_url => $url, grant_kind => 14142, %storage) },
         qr/named authority history/, 'named store cannot silently revert to static admission';
     $host = $open->($destination, store => Overnet::Relay::Store->new);
     like publish($host, $old_write)->[3], qr/history/, 'reactivation cannot start an empty group';
@@ -327,7 +330,10 @@ subtest 'same URL hosting move retains signed state and requires a fresh session
     $host = $open->($destination);
     like publish($host, action(index => 1, created_at => $clock))->[3], qr/history/,
         'loss of the original grant prevents trusting the recovered roles';
-};
+}
+
+subtest "same URL hosting move retains signed state and requires a fresh session ($_)" => sub { _named_move($_) }
+    for qw(file sqlite);
 
 subtest 'authority transport binds strict wire validation to new connections' => sub {
     my $transport = build_authoritative_relay(relay_url => 'ws://authority.test', grant_kind => 14142);

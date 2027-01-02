@@ -32,17 +32,20 @@ They leave existing records intact. Duplicates stay idempotent and a newer
 version of the same addressable record can replace its predecessor. Lowering
 the limit on an existing store preserves all retained records. Increase the
 limit or free space under your retention policy to resume growth. Allow
-extra disk space for the append log, compaction and backups. The event count
+extra disk space for the database, its journal and backups. The event count
 does not bound total disk or memory use or promise a retention period.
 Use the relay admission methods for publications and sync. Raw store writes
 and the inherited test helper `inject_event` bypass these checks.
 
-The file store logs the new event and the ID it replaces in one record.
-After an interrupted append, restart keeps the old version if the record
-is incomplete and the new version if it is complete. Ordinary additions
-remain independent, so authority history survives replay. Older readers
-cannot open logs containing `replace` records. Custom persistent stores
-should implement `replace_event` for the same recovery guarantee.
+The relay CLIs default to SQLite with local databases `relay.sqlite` and
+`authority-relay.sqlite`, respectively. Set `--database PATH` to select a
+persistent path, or `--store-backend memory` for deliberately ephemeral
+tests. Both packaged relay units use separate databases on their persistent
+volumes. The event and local admission/retention evidence share a transaction.
+A database lock has a bounded 100ms busy wait; a storage failure is reported
+as unavailable, not as accepted. An uncertain commit outcome requires reopening
+and inspecting the durable state before retrying. No legacy log migration is
+required; `--store-file PATH` explicitly selects the experimental append log.
 
 ## Replication and recovery
 
@@ -67,6 +70,13 @@ replacing the previous backup. It cannot authenticate local receipts, prove
 that no records are missing or identify the newest backup. Compare a restore
 with independent trusted evidence before resuming authority. Use separate
 encrypted storage where required.
+
+For SQLite, stop the relay cleanly before making a filesystem backup. Use
+SQLite's backup API or copy the complete quiescent database after confirming
+that no other process is using it; do not copy only the main file while a
+journal or WAL is active. Restore to a new database path with the relay stopped,
+then verify both retained events and admission receipts. The existing backup
+CLI is for the explicit legacy append-log backend only, not SQLite.
 
 ## Hosted channels
 

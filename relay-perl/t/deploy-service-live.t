@@ -6,8 +6,10 @@ use FindBin;
 use IO::Socket::INET;
 use IPC::Open3 qw(open3);
 use JSON       ();
-use POSIX      qw(WNOHANG);
-use Symbol     qw(gensym);
+use Net::Nostr::Key;
+use Overnet::Core::Nostr;
+use POSIX  qw(WNOHANG);
+use Symbol qw(gensym);
 use Test2::V0;
 use Time::HiRes qw(sleep time);
 
@@ -109,24 +111,51 @@ $irc_root = File::Spec->catdir($project_root, '..', 'irc-server')
 my $relay_service_script = File::Spec->catfile($code_root, 'bin', 'overnet-relay-service.pl');
 my $irc_command          = File::Spec->catfile($irc_root,  'bin', 'overnet-irc-server');
 
-subtest 'relay service wrapper writes health and logs' => sub {
+subtest 'relay service wrapper writes health and logs and persists SQLite state' => sub {
     my $dir         = tempdir(CLEANUP => 1);
     my $port        = _free_port();
     my $health_file = File::Spec->catfile($dir, 'relay-health.json');
     my $log_file    = File::Spec->catfile($dir, 'relay.log');
-    my $store_file  = File::Spec->catfile($dir, 'relay-store.json');
-
-    my $proc = _spawn_process(
-        $^X,             $relay_service_script, '--host',       '127.0.0.1',
-        '--port',        $port,                 '--store-file', $store_file,
-        '--health-file', $health_file,          '--log-file',   $log_file,
+    my $database    = File::Spec->catfile($dir, 'relay-store.sqlite');
+    my $url         = "ws://127.0.0.1:$port";
+    my @command     = (
+        $^X,             $relay_service_script, '--host',     '127.0.0.1',
+        '--port',        $port,                 '--database', $database,
+        '--health-file', $health_file,          '--log-file', $log_file,
     );
 
+    my $proc = _spawn_process(@command);
     eval {
         my $health = _wait_for_health($health_file);
         is $health->{listen_port}, $port, 'relay health reports the listening port';
         ok _wait_for_port_ready($port), 'relay port becomes reachable';
         ok -f $log_file,                'relay log file was created';
+        ok -f $database,                'selected SQLite path was created';
+
+        my $object = 'irc:wrapper:#sqlite';
+        my $event  = Net::Nostr::Key->new->create_event(
+            kind => 37_800,
+            tags => [
+                [overnet_v   => '0.1.0'],
+                [overnet_et  => 'chat.topic'],
+                [overnet_ot  => 'chat.channel'],
+                [overnet_oid => $object],
+                [v           => '0.1.0'],
+                [t           => 'chat.topic'],
+                [o           => 'chat.channel'],
+                [d           => $object]
+            ],
+            content => JSON::encode_json({provenance => {type => 'native'}, body => {text => 'Persistent service'}}),
+        );
+        my $published = Overnet::Core::Nostr->publish_event(relay_url => $url, event => $event->to_hash);
+        ok $published->{accepted}, 'service accepts event';
+        _stop_process($proc);
+        undef $proc;
+        unlink $health_file;
+        $proc = _spawn_process(@command);
+        _wait_for_health($health_file);
+        my $events = Overnet::Core::Nostr->query_events(relay_url => $url, filters => [{ids => [$event->id]}]);
+        is [map { $_->{id} } @{$events}], [$event->id], 'exact event survives service wrapper restart';
     };
     my $error = $@;
     _stop_process($proc);

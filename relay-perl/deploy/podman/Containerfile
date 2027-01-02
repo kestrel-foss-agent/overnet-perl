@@ -224,6 +224,12 @@ RUN install -d -m 0755 \
               if grep { -f "$_/JSON/Schema/Modern.pm" || -f "$_/Mojolicious.pm" } @INC;' \
   && PERL5LIB=/opt/overnet/perl5/lib/perl5 \
       chroot /runtime-root /usr/bin/perl \
+      -MDBI -MDBD::SQLite -MNet::Nostr::RelayStore::SQLite \
+      -e 'Net::Nostr::RelayStore::SQLite->VERSION("0.001000"); \
+          my $dbh = DBI->connect("dbi:SQLite:dbname=:memory:", "", "", {RaiseError => 1}); \
+          print "Net::Nostr::RelayStore::SQLite $Net::Nostr::RelayStore::SQLite::VERSION; DBD::SQLite $DBD::SQLite::VERSION; SQLite ", $dbh->selectrow_array("SELECT sqlite_version()"), "\n";' \
+  && PERL5LIB=/opt/overnet/perl5/lib/perl5 \
+      chroot /runtime-root /usr/bin/perl \
       /opt/overnet/bin/entrypoint.pl relay --help >/dev/null \
   && PERL5LIB=/opt/overnet/perl5/lib/perl5 \
       chroot /runtime-root /usr/bin/perl \
@@ -266,5 +272,5 @@ ENTRYPOINT ["/usr/bin/perl", "/opt/overnet/bin/entrypoint.pl"]
 CMD ["relay", \
      "--host", "0.0.0.0", \
      "--port", "7447", \
-     "--store-file", "/var/lib/overnet/relay/store.json", \
+     "--database", "/var/lib/overnet/relay/store.sqlite", \
      "--health-file", "/var/lib/overnet/relay/health.json"]

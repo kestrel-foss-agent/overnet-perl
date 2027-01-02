@@ -4,7 +4,7 @@ use strictures 2;
 use Moo;
 
 use AnyEvent;
-use Carp                qw(croak);
+use Carp                qw(carp croak);
 use English             qw(-no_match_vars);
 use HTTP::Headers::Util qw(split_header_words);
 use JSON                ();
@@ -536,12 +536,37 @@ sub _accept_overnet_event {
     my ($self, $event, %opts) = @_;
     local $self->{_admission_time} = time;    ## no critic (Variables::ProhibitLocalVars) -- Bind one trusted clock reading for nested authorization.
 
-    my $rejection = $self->_pre_store_rejection($event, \%opts);
+    my $result;
+    if ($self->store->isa('Overnet::Relay::Store::SQLite')) {
+        $result = eval { $self->_admit_overnet_event($event, \%opts, 1) };
+        if (!$result) {
+            carp "Overnet event storage failed: $EVAL_ERROR";
+            return _event_result($event, accepted => 0, stored => 0, message => 'unavailable: event storage failed');
+        }
+    } else {
+        $result = $self->_admit_overnet_event($event, \%opts, 0);
+    }
+    if ($opts{broadcast} && ($result->{stored} || $result->{message} eq 'accepted: ephemeral event broadcast')) {
+        $self->_deliver_event($event);
+    }
+    return $result;
+}
+
+sub _admit_overnet_event {
+    my ($self, $event, $opts, $transactional) = @_;
+    my $rejection = $self->_pre_store_rejection($event, $opts);
     if (defined $rejection) {
         return _event_result($event, accepted => 0, stored => 0, message => $rejection);
     }
+    if ($transactional && !$event->is_ephemeral) {
+        return $self->_with_transaction(sub { $self->_retain_overnet_event($event) });
+    }
+    return $self->_retain_overnet_event($event);
+}
 
-    my $early_acceptance = $self->_early_acceptance_result($event, \%opts);
+sub _retain_overnet_event {
+    my ($self, $event) = @_;
+    my $early_acceptance = $self->_early_acceptance_result($event);
     if ($early_acceptance) {
         return $early_acceptance;
     }
@@ -577,15 +602,12 @@ sub _accept_overnet_event {
         ? $store->replace_event($existing->id, $event, $self->{_admission_time})
         : $store->store($event, $self->{_admission_time});
     if (!$stored || !$store->get_by_id($event->id)) {
+        croak 'event was not retained' if $store->can('retain_content');
         return _event_result($event, accepted => 0, stored => 0, message => 'unavailable: event was not retained');
     }
     if ($existing && !$atomic_replace) {
         $store->delete_by_id($existing->id);
     }
-    if ($opts{broadcast}) {
-        $self->broadcast($event);
-    }
-
     return _event_result($event, accepted => 1, stored => 1, message => 'accepted: stored');
 }
 
@@ -733,7 +755,7 @@ sub _protected_publish_rejection {
 }
 
 sub _early_acceptance_result {
-    my ($self, $event, $opts) = @_;
+    my ($self, $event) = @_;
     if ($self->store->get_by_id($event->id)) {
         return _event_result(
             $event,
@@ -744,9 +766,6 @@ sub _early_acceptance_result {
     }
 
     if ($event->is_ephemeral) {
-        if ($opts->{broadcast}) {
-            $self->broadcast($event);
-        }
         return _event_result(
             $event,
             accepted => 1,

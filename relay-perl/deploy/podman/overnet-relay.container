@@ -32,7 +32,7 @@ PidsLimit=256
 # Persistent event store. The reference must match the sibling unit's file
 # name (overnet-relay.volume); that unit sets VolumeName=overnet-relay-store,
 # so the actual podman volume is named overnet-relay-store. The mount path
-# matches --store-file below.
+# matches --database below.
 Volume=overnet-relay.volume:/var/lib/overnet/relay:Z
 
 # Publish the WebSocket listener on loopback only. Front it with a
@@ -41,7 +41,7 @@ Volume=overnet-relay.volume:/var/lib/overnet/relay:Z
 PublishPort=127.0.0.1:7447:7447
 
 # Relay invocation. The image entrypoint dispatches this role directly to the
-# generic relay script. The --store-file path must stay inside the mounted
+# generic relay script. The --database path must stay inside the mounted
 # volume above so events survive container restarts.
 # At the event limit the relay refuses writes that need another slot.
 # Lowering the limit keeps existing records.
@@ -50,7 +50,7 @@ Exec=relay --host 0.0.0.0 --port 7447 \
   --description "Public Overnet relay" \
   --relay-profile volunteer-basic \
   --max-events 10000 \
-  --store-file /var/lib/overnet/relay/store.json \
+  --database /var/lib/overnet/relay/store.sqlite \
   --health-file /var/lib/overnet/relay/health.json \
   --max-connections-per-ip 64 \
   --event-rate-limit 60/60 \
