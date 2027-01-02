@@ -43,20 +43,20 @@ is(
         'Cpanel::JSON::XS'     => '4.43',
         'CryptX'               => 0,
         'File::pushd'          => 0,
-        'IO::Socket::SSL'      => 0,
+        'IO::Socket::SSL'      => '2.100',
         'IPC::Run'             => 0,
         'JSON'                 => 0,
-        'JSON::Schema::Modern' => 0,
+        'JSON::Schema::Corvus' => 'v0.1.2',
         'Moo'                  => 0,
-        'Net::Nostr'           => 0,
-        'Net::Nostr::Core'     => '1.002002',
+        'Net::Nostr'           => '2.004000',
+        'Net::Nostr::Core'     => '1.003001',
         'URI'                  => 0,
         'strictures'           => 2,
     },
     'runtime prerequisites are limited to top-level non-core distributions',
 );
 
-is($args->{TEST_REQUIRES} || {}, {}, 'no extra non-core test-only prerequisites',);
+is($args->{TEST_REQUIRES}, {'JSON::Schema::Modern' => 0}, 'independent schema oracle is test-only',);
 
 is(
     $args->{META_MERGE},

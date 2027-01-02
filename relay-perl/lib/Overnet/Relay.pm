@@ -513,8 +513,13 @@ sub sync_seed_events {
         my $denied = $self->_service_rejection($service);
         croak "$denied: local $service is restricted by service policy" if $denied;
     }
-    my ($visible) = $self->_query_visible('sync', [$filter], 1);
-    return $visible;
+    my @visible;
+    $self->each_visible(
+        filters       => [$filter],
+        ignore_limits => 1,
+        emit          => sub { push @visible, $_[0] },
+    );
+    return \@visible;
 }
 
 sub accept_synced_event {
@@ -824,8 +829,33 @@ sub _handle_req {
     $self->_subscriptions->{$conn_id}{$sub_id} = \@filters;
     $self->_add_to_sub_index($conn_id, $sub_id, \@filters);
 
-    my ($results) = $self->_query_visible($conn_id, \@filters);
-    for my $event (sort { $a->created_at <=> $b->created_at || $a->id cmp $b->id } @{$results}) {
+    my @results;
+    my $complete = eval {
+        $self->each_visible(
+            connection_id => $conn_id,
+            filters       => \@filters,
+            emit          => sub { push @results, $_[0] },
+        );
+        1;
+    };
+    if (!$complete) {
+        my $error = "$EVAL_ERROR";
+        chomp $error;
+        $self->_handle_close($conn_id, $sub_id);
+        $conn->send(
+            Net::Nostr::Message->new(
+                type            => 'CLOSED',
+                subscription_id => $sub_id,
+                message         => 'unavailable: stored event query failed',
+            )->serialize
+        );
+        warn "REQ stored event query failed: $error\n";
+        return;
+    }
+
+    # The iterator selects newest first; deliver selected events oldest first
+    # to preserve Overnet's historical REQ ordering.
+    for my $event (sort { $a->created_at <=> $b->created_at || $a->id cmp $b->id } @results) {
         $conn->send(
             Net::Nostr::Message->new(
                 type            => 'EVENT',
@@ -875,16 +905,30 @@ sub _handle_neg_open {
 
     delete $sessions->{$sub_id};
 
-    my $filter_hash = $msg->filter->to_hash;
-    delete $filter_hash->{limit};
-    my $unlimited_filter = Net::Nostr::Filter->new(%{$filter_hash});
-
-    my $ne = Net::Nostr::Negentropy->new;
-    my ($events) = $self->_query_visible($conn_id, [$unlimited_filter], 1);
-    for my $ev (@{$events}) {
-        $ne->add_item($ev->created_at, $ev->id);
+    my $ne       = Net::Nostr::Negentropy->new;
+    my $complete = eval {
+        $self->each_visible(
+            connection_id => $conn_id,
+            filters       => [$msg->filter],
+            ignore_limits => 1,
+            emit          => sub { $ne->add_item($_[0]->created_at, $_[0]->id) },
+        );
+        $ne->seal;
+        1;
+    };
+    if (!$complete) {
+        my $error = "$EVAL_ERROR";
+        chomp $error;
+        $conn->send(
+            Net::Nostr::Message->new(
+                type            => 'NEG-ERR',
+                subscription_id => $sub_id,
+                message         => 'unavailable: stored event query failed',
+            )->serialize
+        );
+        warn "NEG-OPEN stored event query failed: $error\n";
+        return;
     }
-    $ne->seal;
 
     my ($response, $have, $need);
     my $reconciled = eval {

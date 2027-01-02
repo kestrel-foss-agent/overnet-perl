@@ -184,13 +184,18 @@ their RPM provenance. The small CVE-specific exception list is reviewed in
 are not reachable in this service. The audit program and database are not
 copied into the runtime image.
 
-The image uses IO::Socket::SSL 2.099 with the upstream
-[PublicSuffix.pm backport](https://github.com/noxxi/p5-io-socket-ssl/commit/6e756466cd7005bcdb2e0e18eb140f33a2355c78)
-for CVE-2026-129891 and CVE-2026-129892. The build checks the downloaded module
-and the assembled runtime against its pinned SHA-256 before using the two
-version-based audit exceptions. The SBOM continues to identify the underlying
-CPAN release as 2.099. When CPAN ships a fixed release, remove the backport and
-both exceptions together, then rebuild and run the audit and both smoke tests.
+The image requires IO::Socket::SSL 2.100 or later, which includes the
+[upstream fixes](https://github.com/noxxi/p5-io-socket-ssl/blob/94e6355ee8a7b480eca91af8c597468476fc00ca/Changes#L1-L6)
+for CVE-2026-129891 and CVE-2026-129892. The assembled runtime load check
+enforces this minimum version, and the CPAN audit runs without exceptions
+for these advisories.
+
+Core's runtime validator is JSON::Schema::Corvus. The independent
+JSON::Schema::Modern oracle remains a test prerequisite in the builder.
+Runtime CPAN prerequisites are installed separately from the generated
+distribution metadata, excluding test prerequisites. The image build checks
+that Corvus is present and Modern and Mojolicious are absent both from the
+Perl SBOM and from the runtime module search path.
 
 Production builds never use `latest` for their base. Fedora major-version
 updates land through reviewed pull requests and must pass the same image,

@@ -1,7 +1,12 @@
 use strictures 2;
 
+use File::Path qw(make_path);
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin;
+use IPC::Open3;
+use JSON::PP ();
+use Symbol   qw(gensym);
 use Test2::V0;
 use version ();
 
@@ -83,8 +88,6 @@ for my $ignore_file ($dockerignore, $containerignore) {
         "$ignore_file excludes deployment metadata from early COPY layers";
     like $ignore_text, qr{^!relay-perl/deploy/podman/entrypoint\.pl$}mx,
         "$ignore_file retains the runtime role entrypoint";
-    like $ignore_text, qr{^!relay-perl/deploy/podman/io-socket-ssl-backport[.]sh$}mx,
-        "$ignore_file retains the TLS backport helper in the container build";
     like $ignore_text, qr{^relay-perl/t/registry-publication\.t$}mx,
         "$ignore_file excludes CI-only registry publication tests";
     like $ignore_text, qr{^relay-perl/t/sbom-validation\.t$}mx, "$ignore_file excludes CI-only SBOM validation tests";
@@ -294,9 +297,93 @@ for my $component (qw(core-perl relay-perl)) {
        &&\s+make\s+test\s+\x{5c}\s+&&\s+make\s+pure_install\b}mx,
         "$component is tested from the current checkout before installation";
 }
-like $containerfile_text,
-    qr{cpanm\s+--notest\s+--local-lib-contained\s+/runtime-local}mx,
-    'tested dependencies are reinstalled into an isolated runtime tree';
+like $builder_stage // q{},
+qr{requirements_for\("runtime",\s*"requires"\).*?exec\s+"cpanm",\s*"--notest",\s*"--local-lib-contained",\s*\$root}msx,
+    'runtime dependency installer derives only runtime prerequisites from MakeMaker metadata';
+subtest 'runtime dependency installer verifies local Core before requesting CPAN modules' => sub {
+    my ($installer) = ($builder_stage // q{}) =~ /perl\s+-MCPAN::Meta\s+-e\s+'([^']+)'\s+"\$1"\s+\/runtime-local/mxs;
+    ok defined $installer, 'extract actual Containerfile Perl installer'
+        or return;
+    $installer =~ s/\x{5c}\n/ /gmx;
+    my $temp = tempdir(CLEANUP => 1);
+    my $root = File::Spec->catdir($temp, 'runtime');
+    my $lib  = File::Spec->catdir($root, 'lib', 'perl5');
+    my $bin  = File::Spec->catdir($temp, 'bin');
+    make_path($lib, $bin);
+    my $args_file = File::Spec->catfile($temp, 'cpanm-args');
+    my $cpanm     = File::Spec->catfile($bin,  'cpanm');
+    my $metadata  = File::Spec->catfile($temp, 'MYMETA.json');
+    my $overnet   = File::Spec->catfile($lib,  'Overnet.pm');
+    open my $stub, '>', $cpanm or die "cannot write $cpanm: $!";
+    print {$stub} "#!/bin/sh\nprintf '%s\\n' \"\$@\" > \"\$CPANM_ARGS\"\n";
+    close $stub or die "cannot close $cpanm: $!";
+    chmod 0755, $cpanm or die "cannot chmod $cpanm: $!";
+    local $ENV{PATH}       = "$bin:$ENV{PATH}";
+    local $ENV{CPANM_ARGS} = $args_file;
+
+    # A builder copy of Core must not satisfy the runtime installation check.
+    local $ENV{PERL5LIB} = join ':', File::Spec->catdir($code_root, '..', 'core-perl', 'lib'),
+        grep { defined && length } $ENV{PERL5LIB};
+
+    my $write_metadata = sub {
+        my ($floor) = @_;
+        open my $fh, '>', $metadata or die "cannot write $metadata: $!";
+        print {$fh} JSON::PP::encode_json(
+            {
+                name           => 'Overnet-Relay',
+                version        => '0.001',
+                abstract       => 'Fixture for local runtime prerequisite handling',
+                author         => ['Overnet Project'],
+                license        => ['gpl_3'],
+                generated_by   => 'test',
+                dynamic_config => JSON::PP::false,
+                'meta-spec'    => {version => 2, url => 'https://metacpan.org/pod/CPAN::Meta::Spec'},
+                prereqs        => {
+                    runtime => {requires => {'Overnet'              => $floor, 'JSON::PP' => 0, 'perl' => '5.040'}},
+                    test    => {requires => {'JSON::Schema::Modern' => 0}},
+                },
+            }
+        );
+        close $fh or die "cannot close $metadata: $!";
+    };
+    my $run = sub {
+        my $stderr = gensym;
+        my $pid    = open3(my $in, my $out, $stderr, $^X, '-MCPAN::Meta', '-e', $installer, $metadata, $root);
+        close $in;
+        my $stdout = do { local $/; <$out>    // q{} };
+        my $errors = do { local $/; <$stderr> // q{} };
+        waitpid $pid, 0;
+        return {exit => $? >> 8, stdout => $stdout, stderr => $errors};
+    };
+
+    $write_metadata->('0.001');
+    my $missing = $run->();
+    isnt $missing->{exit}, 0, 'missing local Core fails before invoking CPAN';
+    ok !-e $args_file, 'missing local Core never asks CPAN for Overnet';
+
+    open my $module, '>', $overnet or die "cannot write $overnet: $!";
+    print {$module} "package Overnet; our \$VERSION = '0.001'; 1;\n";
+    close $module or die "cannot close $overnet: $!";
+    $write_metadata->('0.002');
+    my $stale = $run->();
+    isnt $stale->{exit}, 0, 'insufficient local Core version fails';
+    like $stale->{stderr}, qr{local\s+Overnet\s+does\s+not\s+satisfy\s+runtime\s+prerequisite}mx,
+        'insufficient version is identified';
+    ok !-e $args_file, 'insufficient local Core never asks CPAN for Overnet';
+
+    $write_metadata->('0.001');
+    my $valid = $run->();
+    is $valid->{exit}, 0, 'sufficient local Core proceeds';
+    is [_slurp($args_file) =~ /[^\n]+/gmx],
+        ['--notest', '--local-lib-contained', $root, 'JSON::PP~0'],
+        'CPAN receives other runtime requirements, not local Core, Perl or test-only modules';
+};
+for my $component (qw(core-perl relay-perl)) {
+    like $builder_stage // q{}, qr{install_runtime_deps\s+/build/\Q$component\E/MYMETA[.]json}mx,
+        "$component runtime prerequisites are installed separately";
+}
+unlike $builder_stage // q{}, qr{--local-lib-contained\s+/runtime-local\s+\x{5c}\s+--installdeps}mx,
+    'isolated runtime does not install test prerequisites with cpanm --installdeps';
 like $containerfile_text,
     qr{cpanm\s+--notest\s+--local-lib-contained\s+/audit-local\s+CPAN::Audit\s+CPANSA::DB}mx,
     'builder installs cpan-audit and its current advisory database outside the runtime';
@@ -312,14 +399,17 @@ like $containerfile_text,
     'build applies the upstream Bytes::Random::Secure fork-safety patch';
 like $containerfile_text, qr{verify-bytes-random-secure-fork\.pl}mx,
     'build functionally verifies the fork-safety patch';
-like $containerfile_text,
-
-    # This is the container's staging path, not a developer-local include path.
-    qr{io-socket-ssl-backport[.]sh\s+install\s+/runtime-local[/]lib/perl5}mx,
-    'builder installs the verified TLS dependency backport into the runtime tree';
-like $containerfile_text,
-qr{io-socket-ssl-backport[.]sh\s+verify\s+\x{5c}\s+/runtime-root/opt/overnet/perl5/lib/perl5\s+\x{5c}\s+&&\s+PERL5LIB=/audit-local}mx,
-    'assembled runtime TLS module is verified before the audit uses its exclusions';
+like $runtime_assembler // q{}, qr{chroot\s+/runtime-root\s+/usr/bin/perl\s+\x{5c}\s+
+       -MOvernet::Relay\s+\x{5c}\s+-MOvernet::Authority::HostedChannel::Relay\s+\x{5c}\s+
+       -MIO::Socket::SSL\s+\x{5c}\s+-MJSON::Schema::Corvus\s+\x{5c}\s+
+       -e\s+'IO::Socket::SSL->VERSION\("2[.]100"\);\s+JSON::Schema::Corvus->VERSION\("v0[.]1[.]2"\) }mx,
+    'assembled runtime loads the fixed TLS dependency and Corvus with the relay modules';
+like $runtime_assembler // q{},
+qr{unexpected\s+schema\s+validator\s+runtime\s+inventory.*?JSON-Schema-Corvus.*?JSON-Schema-Modern.*?Mojolicious}msx,
+    'assembled runtime SBOM must include Corvus and exclude the test-only distributions';
+like $runtime_assembler // q{}, qr{test-only\s+schema\s+validator\s+or\s+Mojolicious\s+in\s+runtime
+    .*?JSON/Schema/Modern[.]pm.*?Mojolicious[.]pm}msx,
+    'assembled runtime cannot load the former validator or Mojolicious';
 like $containerfile_text,
 qr{generate-perl-sbom\.pl.*--root\s+/runtime-root/opt/overnet/perl5.*--local-metadata\s+/build/core-perl/MYMETA\.json=Overnet.*--local-metadata\s+/build/relay-perl/MYMETA\.json=Overnet::Relay}msx,
     'build inventories CPAN and both local Overnet distributions';
@@ -343,6 +433,7 @@ for my $runtime_perl_package (
     perl-experimental
     perl-File-Copy
     perl-FindBin
+    perl-Hash-Util-FieldHash
     perl-IO-Compress
     perl-JSON-PP
     perl-lib
@@ -352,7 +443,7 @@ for my $runtime_perl_package (
     perl-version
     )
 ) {
-    like $containerfile_text,
+    like $runtime_assembler // q{},
         qr{^\s*\Q$runtime_perl_package\E\s*\\?$}mx,
         "runtime explicitly installs loaded Fedora module package $runtime_perl_package";
 }
@@ -461,7 +552,7 @@ my @cpan_audit_exclusions      = grep {length}
     map { s/\s*\#.*\z//mxs; s/\A\s+|\s+\z//gmxs; $_ }
     split /\n/, $cpan_audit_exclusions_text;
 is \@cpan_audit_exclusions,
-    [qw(CVE-2026-11625 CVE-2026-8647 CVE-2024-58134 CVE-2024-58135 CVE-2026-129891 CVE-2026-129892)],
+    [qw(CVE-2026-11625 CVE-2026-8647)],
     'cpan-audit exclusions are limited to reviewed individual CVEs';
 unlike $cpan_audit_exclusions_text, qr{CPANSA-}mx, 'cpan-audit exclusions do not suppress whole advisories';
 like _slurp($bytes_random_patch), qr{20828ef859e215565ba17a9a24af3a42b0c4360a}mx,

@@ -21,7 +21,7 @@ WriteMakefile(
     PREREQ_PM => {
         'JSON'       => 0,
         'Moo'        => 0,
-        'Net::Nostr' => 0,
+        'Net::Nostr' => '2.004000',
         'Overnet'    => 0.001,
         'strictures' => 2,
     },

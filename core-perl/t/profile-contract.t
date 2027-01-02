@@ -474,6 +474,15 @@ subtest 'profile event body schema uses JSON Schema draft semantics' => sub {
                 value => 'bad',
             },
         ],
+        [
+            'invalid property schema fails validation',
+            {
+                type       => 'object',
+                required   => ['value'],
+                properties => {value => {type => 'unknown-type'}},
+            },
+            {value => 1},
+        ],
     );
 
     for my $case (@cases) {
