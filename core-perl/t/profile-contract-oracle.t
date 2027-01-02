@@ -226,6 +226,70 @@ subtest 'profile event body validation matches JSON Schema evaluation' => sub {
                 ok => 'true',
             },
         ],
+        [
+            'numeric string is not an integer',
+            {type  => 'object', properties => {value => {type => 'integer'}}},
+            {value => '42'},
+        ],
+        ['integer is not a string', {type => 'object', properties => {value => {type => 'string'}}}, {value => 42},],
+        [
+            'decimal multiple valid',
+            {type  => 'object', properties => {value => {type => 'number', multipleOf => 0.1}}},
+            {value => 0.3},
+        ],
+        [
+            'decimal multiple invalid',
+            {type  => 'object', properties => {value => {type => 'number', multipleOf => 0.1}}},
+            {value => 0.35},
+        ],
+        [
+            'local reference valid',
+            {
+                type       => 'object',
+                '$defs'    => {text  => {type   => 'string', minLength => 2}},
+                properties => {value => {'$ref' => '#/$defs/text'}},
+            },
+            {value => 'ok'},
+        ],
+        [
+            'local reference invalid',
+            {
+                type       => 'object',
+                '$defs'    => {text  => {type   => 'string', minLength => 2}},
+                properties => {value => {'$ref' => '#/$defs/text'}},
+            },
+            {value => 'x'},
+        ],
+        [
+            'format annotation is not asserted',
+            {type  => 'object', properties => {value => {type => 'string', format => 'date'}}},
+            {value => 'not-a-date'},
+        ],
+        [
+            'false is a boolean',
+            {type  => 'object', properties => {value => {type => 'boolean'}}},
+            {value => JSON::false},
+        ],
+        ['null is not a boolean', {type => 'object', properties => {value => {type => 'boolean'}}}, {value => undef},],
+        ['null matches null',     {type => 'object', properties => {value => {type => 'null'}}},    {value => undef},],
+        [
+            'unevaluated property is rejected',
+            {
+                type                  => 'object',
+                allOf                 => [{properties => {value => {type => 'integer'}}}],
+                unevaluatedProperties => JSON::false,
+            },
+            {value => 42, other => 'extra'},
+        ],
+        [
+            'evaluated property is accepted',
+            {
+                type                  => 'object',
+                allOf                 => [{properties => {value => {type => 'integer'}}}],
+                unevaluatedProperties => JSON::false,
+            },
+            {value => 42},
+        ],
     );
 
     plan tests => scalar @cases;

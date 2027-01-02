@@ -10,6 +10,7 @@ use File::Spec;
 use Getopt::Long qw(GetOptionsFromArray);
 use JSON::PP     ();
 use POSIX        qw(strftime);
+use version      ();
 
 sub _usage {
     return "usage: $0 --root DIR --output FILE " . "[--local-metadata MYMETA.json=Module::Name ...]\n";
@@ -50,6 +51,19 @@ sub _metadata_identity {
     $version =~ /\A[A-Za-z0-9][A-Za-z0-9._+~-]*\z/mxs
         or _fail("unsupported distribution version in $path: $version");
     return ($name, $version);
+}
+
+# PAUSE records dotted versions in CPAN's decimal form; the distribution
+# metadata and archive identity retain their actual release spelling.
+sub _perl_version {
+    my ($value, $path) = @_;
+    version::is_lax("$value") or _fail("invalid Perl version in $path");
+    my $parsed = eval {
+        local $SIG{__WARN__} = sub { die @_ };
+        version->parse("$value");
+    };
+    defined $parsed or _fail("invalid Perl version in $path");
+    return $parsed;
 }
 
 sub _purl_escape {
@@ -171,9 +185,9 @@ for my $metadata_path (@cpan_metadata) {
     my ($name, $version) = _metadata_identity($metadata, $metadata_path);
     _nonempty_scalar($install->{version})
         or _fail("install version must be a non-empty scalar in $install_path");
-    (my $metadata_version = $version)              =~ s/\Av//mxs;
-    (my $install_version  = "$install->{version}") =~ s/\Av//mxs;
-    $metadata_version eq $install_version
+    my $metadata_version = _perl_version($version,            $metadata_path);
+    my $install_version  = _perl_version($install->{version}, $install_path);
+    $metadata_version == $install_version
         or _fail("version mismatch between $metadata_path and $install_path");
     _nonempty_scalar($install->{dist})
         or _fail("install distribution must be a non-empty scalar in $install_path");

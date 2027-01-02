@@ -46,7 +46,7 @@ is(
         'IO::Socket::SSL'      => '2.100',
         'IPC::Run'             => 0,
         'JSON'                 => 0,
-        'JSON::Schema::Modern' => 0,
+        'JSON::Schema::Corvus' => 'v0.1.2',
         'Moo'                  => 0,
         'Net::Nostr'           => '2.004000',
         'Net::Nostr::Core'     => '1.003001',
@@ -56,7 +56,7 @@ is(
     'runtime prerequisites are limited to top-level non-core distributions',
 );
 
-is($args->{TEST_REQUIRES} || {}, {}, 'no extra non-core test-only prerequisites',);
+is($args->{TEST_REQUIRES}, {'JSON::Schema::Modern' => 0}, 'independent schema oracle is test-only',);
 
 is(
     $args->{META_MERGE},

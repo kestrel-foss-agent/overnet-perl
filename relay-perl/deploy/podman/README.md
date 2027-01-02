@@ -190,6 +190,13 @@ for CVE-2026-129891 and CVE-2026-129892. The assembled runtime load check
 enforces this minimum version, and the CPAN audit runs without exceptions
 for these advisories.
 
+Core's runtime validator is JSON::Schema::Corvus. The independent
+JSON::Schema::Modern oracle remains a test prerequisite in the builder.
+Runtime CPAN prerequisites are installed separately from the generated
+distribution metadata, excluding test prerequisites. The image build checks
+that Corvus is present and Modern and Mojolicious are absent both from the
+Perl SBOM and from the runtime module search path.
+
 Production builds never use `latest` for their base. Fedora major-version
 updates land through reviewed pull requests and must pass the same image,
 runtime, and Quadlet checks as application changes. The Quadlet health checks

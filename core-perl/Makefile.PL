@@ -30,12 +30,15 @@ WriteMakefile(
         'IO::Socket::SSL'      => '2.100',
         'IPC::Run'             => 0,
         'JSON'                 => 0,
-        'JSON::Schema::Modern' => 0,
+        'JSON::Schema::Corvus' => 'v0.1.2',
         'Moo'                  => 0,
         'Net::Nostr'           => '2.004000',
         'Net::Nostr::Core'     => '1.003001',
         'URI'                  => 0,
         'strictures'           => 2,
+    },
+    TEST_REQUIRES => {
+        'JSON::Schema::Modern' => 0,
     },
     test => {
         TESTS => join(

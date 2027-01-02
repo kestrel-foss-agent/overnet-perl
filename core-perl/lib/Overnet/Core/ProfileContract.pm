@@ -4,16 +4,12 @@ use strictures 2;
 use English qw(-no_match_vars);
 use B       qw(SVp_IOK SVp_NOK SVp_POK svref_2object);
 use JSON    ();
-use JSON::Schema::Modern;
+use JSON::Schema::Corvus 0.001002;
 use Scalar::Util        qw(blessed);
 use Overnet::Core::JSON ();
 
 our $VERSION = '0.001';
 
-my $JSON_SCHEMA = JSON::Schema::Modern->new(
-    specification_version => 'draft2020-12',
-    output_format         => 'flag',
-);
 my %TOP_LEVEL = map { $_ => 1 }
     qw(contract_version profile profile_version status description capabilities depends_on object_types event_types fixtures extensions);
 my @REQUIRED_TOP_LEVEL =
@@ -964,11 +960,18 @@ sub _json_schema_valid {
     if (!(ref($schema) eq 'HASH')) {
         return 0;
     }
-    my $result = eval { $JSON_SCHEMA->evaluate($value, $schema) };
+    my $result = eval {
+        my $validator = JSON::Schema::Corvus->compile(
+            $schema,
+            default_dialect => 'draft2020-12',
+            max_depth       => 50,
+        );
+        $validator->is_valid($value);
+    };
     if ($EVAL_ERROR || !$result) {
         return 0;
     }
-    return $result->valid ? 1 : 0;
+    return 1;
 }
 
 sub _validate_fields {

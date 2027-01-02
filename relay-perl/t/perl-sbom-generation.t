@@ -55,6 +55,25 @@ subtest 'inventories CPAN and local distributions deterministically' => sub {
     is _slurp($second), _slurp($output), 'identical inputs and SOURCE_DATE_EPOCH produce identical output';
 };
 
+subtest 'equivalent Perl version spellings preserve the CPAN release identity' => sub {
+    my $fixture  = _fixture('dotted-version');
+    my $metadata = _read_json($fixture->{cpan_meta});
+    my $install  = _read_json($fixture->{install_meta});
+    $metadata->{version} = 'v0.1.2';
+    $install->{version}  = '0.001002';
+    $install->{dist}     = 'Moo-v0.1.2';
+    $install->{pathname} = 'H/HA/HAARG/Moo-v0.1.2.tar.gz';
+    _write_json($fixture->{cpan_meta},    $metadata);
+    _write_json($fixture->{install_meta}, $install);
+    my $output = File::Spec->catfile($fixture->{dir}, 'out.json');
+    my $result =
+        _run('--root', $fixture->{root}, '--local-metadata', "$fixture->{local_meta}=Overnet", '--output', $output);
+    is $result->{exit}, 0, 'equivalent decimal and dotted versions match';
+    my ($package) = grep { $_->{name} eq 'Moo' } @{_read_json($output)->{packages}};
+    is $package->{versionInfo}, 'v0.1.2',              'original distribution release string is retained';
+    is _purl($package),         'pkg:cpan/Moo@v0.1.2', 'exact release is preserved in the package URL';
+};
+
 subtest 'fails closed when installation evidence is incomplete' => sub {
     my @cases = (
         [
@@ -83,6 +102,26 @@ subtest 'fails closed when installation evidence is incomplete' => sub {
                 _write_json($fixture->{install_meta}, $install);
             },
             qr{version mismatch}m,
+        ],
+        [
+            'nonequivalent dotted version',
+            sub {
+                my ($fixture) = @_;
+                my $install = _read_json($fixture->{install_meta});
+                $install->{version} = 'v2.005005';
+                _write_json($fixture->{install_meta}, $install);
+            },
+            qr{version mismatch}m,
+        ],
+        [
+            'invalid version spelling',
+            sub {
+                my ($fixture) = @_;
+                my $install = _read_json($fixture->{install_meta});
+                $install->{version} = '2.005005-invalid';
+                _write_json($fixture->{install_meta}, $install);
+            },
+            qr{invalid Perl version}m,
         ],
         [
             'distribution mismatch',
@@ -164,7 +203,7 @@ sub _fixture {
             name     => 'Moo',
             pathname => 'H/HA/HAARG/Moo-2.005005.tar.gz',
             target   => 'H/HA/HAARG/Moo-2.005005.tar.gz',
-            version  => 'v2.005005',
+            version  => '2.005005',
         }
     );
     _write($moo_packlist, "/runtime/lib/perl5/Moo.pm\n");

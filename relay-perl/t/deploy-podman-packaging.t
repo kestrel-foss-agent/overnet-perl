@@ -292,9 +292,15 @@ for my $component (qw(core-perl relay-perl)) {
        &&\s+make\s+test\s+\x{5c}\s+&&\s+make\s+pure_install\b}mx,
         "$component is tested from the current checkout before installation";
 }
-like $containerfile_text,
-    qr{cpanm\s+--notest\s+--local-lib-contained\s+/runtime-local}mx,
-    'tested dependencies are reinstalled into an isolated runtime tree';
+like $builder_stage // q{},
+qr{requirements_for\("runtime",\s*"requires"\).*?exec\s+"cpanm",\s*"--notest",\s*"--local-lib-contained",\s*"/runtime-local"}msx,
+    'runtime dependency installer derives only runtime prerequisites from MakeMaker metadata';
+for my $component (qw(core-perl relay-perl)) {
+    like $builder_stage // q{}, qr{install_runtime_deps\s+/build/\Q$component\E/MYMETA[.]json}mx,
+        "$component runtime prerequisites are installed separately";
+}
+unlike $builder_stage // q{}, qr{--local-lib-contained\s+/runtime-local\s+\x{5c}\s+--installdeps}mx,
+    'isolated runtime does not install test prerequisites with cpanm --installdeps';
 like $containerfile_text,
     qr{cpanm\s+--notest\s+--local-lib-contained\s+/audit-local\s+CPAN::Audit\s+CPANSA::DB}mx,
     'builder installs cpan-audit and its current advisory database outside the runtime';
@@ -312,8 +318,15 @@ like $containerfile_text, qr{verify-bytes-random-secure-fork\.pl}mx,
     'build functionally verifies the fork-safety patch';
 like $runtime_assembler // q{}, qr{chroot\s+/runtime-root\s+/usr/bin/perl\s+\x{5c}\s+
        -MOvernet::Relay\s+\x{5c}\s+-MOvernet::Authority::HostedChannel::Relay\s+\x{5c}\s+
-       -MIO::Socket::SSL\s+\x{5c}\s+-e\s+'IO::Socket::SSL->VERSION\("2[.]100"\)'}mx,
-    'assembled runtime loads the fixed TLS dependency with the relay modules';
+       -MIO::Socket::SSL\s+\x{5c}\s+-MJSON::Schema::Corvus\s+\x{5c}\s+
+       -e\s+'IO::Socket::SSL->VERSION\("2[.]100"\);\s+JSON::Schema::Corvus->VERSION\("v0[.]1[.]2"\) }mx,
+    'assembled runtime loads the fixed TLS dependency and Corvus with the relay modules';
+like $runtime_assembler // q{},
+qr{unexpected\s+schema\s+validator\s+runtime\s+inventory.*?JSON-Schema-Corvus.*?JSON-Schema-Modern.*?Mojolicious}msx,
+    'assembled runtime SBOM must include Corvus and exclude the test-only distributions';
+like $runtime_assembler // q{}, qr{test-only\s+schema\s+validator\s+or\s+Mojolicious\s+in\s+runtime
+    .*?JSON/Schema/Modern[.]pm.*?Mojolicious[.]pm}msx,
+    'assembled runtime cannot load the former validator or Mojolicious';
 like $containerfile_text,
 qr{generate-perl-sbom\.pl.*--root\s+/runtime-root/opt/overnet/perl5.*--local-metadata\s+/build/core-perl/MYMETA\.json=Overnet.*--local-metadata\s+/build/relay-perl/MYMETA\.json=Overnet::Relay}msx,
     'build inventories CPAN and both local Overnet distributions';
@@ -456,7 +469,7 @@ my @cpan_audit_exclusions      = grep {length}
     map { s/\s*\#.*\z//mxs; s/\A\s+|\s+\z//gmxs; $_ }
     split /\n/, $cpan_audit_exclusions_text;
 is \@cpan_audit_exclusions,
-    [qw(CVE-2026-11625 CVE-2026-8647 CVE-2024-58134 CVE-2024-58135)],
+    [qw(CVE-2026-11625 CVE-2026-8647)],
     'cpan-audit exclusions are limited to reviewed individual CVEs';
 unlike $cpan_audit_exclusions_text, qr{CPANSA-}mx, 'cpan-audit exclusions do not suppress whole advisories';
 like _slurp($bytes_random_patch), qr{20828ef859e215565ba17a9a24af3a42b0c4360a}mx,
