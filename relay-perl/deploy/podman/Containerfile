@@ -55,14 +55,23 @@ FROM ${RELAY_DEPS_BASE} AS builder
 WORKDIR /build
 # cpanm --installdeps includes test prerequisites even with --notest.
 # Derive the runtime install arguments from MakeMaker's generated metadata;
-# install the two local distributions with pure_install as before.
+# install the two local distributions with pure_install as before. Verify
+# Relay's local Core prerequisite instead of asking CPAN to find Overnet.
 COPY core-perl core-perl
 COPY relay-perl relay-perl
 
 RUN install_runtime_deps() { \
-      perl -MCPAN::Meta -e 'my $r = CPAN::Meta->load_file($ARGV[0])->effective_prereqs->requirements_for("runtime", "requires")->as_string_hash; \
-          exec "cpanm", "--notest", "--local-lib-contained", "/runtime-local", \
-              map { "$_~$r->{$_}" } grep { $_ ne "perl" } sort keys %$r; die "cannot run cpanm: $!";' "$1"; \
+      perl -MCPAN::Meta -e 'my ($metadata, $root) = @ARGV; \
+          my $requirements = CPAN::Meta->load_file($metadata)->effective_prereqs->requirements_for("runtime", "requires"); \
+          my $r = $requirements->as_string_hash; \
+          if (exists $r->{Overnet}) { \
+              require "$root/lib/perl5/Overnet.pm"; \
+              die "local Overnet does not satisfy runtime prerequisite" \
+                  unless $requirements->accepts_module("Overnet", Overnet->VERSION); \
+              delete $r->{Overnet}; \
+          } \
+          exec "cpanm", "--notest", "--local-lib-contained", $root, \
+              map { "$_~$r->{$_}" } grep { $_ ne "perl" } sort keys %$r; die "cannot run cpanm: $!";' "$1" /runtime-local; \
     } \
   && cd /build/core-perl \
   && perl Makefile.PL \

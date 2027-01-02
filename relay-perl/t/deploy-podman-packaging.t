@@ -1,7 +1,12 @@
 use strictures 2;
 
+use File::Path qw(make_path);
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin;
+use IPC::Open3;
+use JSON::PP ();
+use Symbol   qw(gensym);
 use Test2::V0;
 use version ();
 
@@ -293,8 +298,86 @@ for my $component (qw(core-perl relay-perl)) {
         "$component is tested from the current checkout before installation";
 }
 like $builder_stage // q{},
-qr{requirements_for\("runtime",\s*"requires"\).*?exec\s+"cpanm",\s*"--notest",\s*"--local-lib-contained",\s*"/runtime-local"}msx,
+qr{requirements_for\("runtime",\s*"requires"\).*?exec\s+"cpanm",\s*"--notest",\s*"--local-lib-contained",\s*\$root}msx,
     'runtime dependency installer derives only runtime prerequisites from MakeMaker metadata';
+subtest 'runtime dependency installer verifies local Core before requesting CPAN modules' => sub {
+    my ($installer) = ($builder_stage // q{}) =~ /perl\s+-MCPAN::Meta\s+-e\s+'([^']+)'\s+"\$1"\s+\/runtime-local/mxs;
+    ok defined $installer, 'extract actual Containerfile Perl installer'
+        or return;
+    $installer =~ s/\x{5c}\n/ /gmx;
+    my $temp = tempdir(CLEANUP => 1);
+    my $root = File::Spec->catdir($temp, 'runtime');
+    my $lib  = File::Spec->catdir($root, 'lib', 'perl5');
+    my $bin  = File::Spec->catdir($temp, 'bin');
+    make_path($lib, $bin);
+    my $args_file = File::Spec->catfile($temp, 'cpanm-args');
+    my $cpanm     = File::Spec->catfile($bin,  'cpanm');
+    my $metadata  = File::Spec->catfile($temp, 'MYMETA.json');
+    my $overnet   = File::Spec->catfile($lib,  'Overnet.pm');
+    open my $stub, '>', $cpanm or die "cannot write $cpanm: $!";
+    print {$stub} "#!/bin/sh\nprintf '%s\\n' \"\$@\" > \"\$CPANM_ARGS\"\n";
+    close $stub or die "cannot close $cpanm: $!";
+    chmod 0755, $cpanm or die "cannot chmod $cpanm: $!";
+    local $ENV{PATH}       = "$bin:$ENV{PATH}";
+    local $ENV{CPANM_ARGS} = $args_file;
+
+    # A builder copy of Core must not satisfy the runtime installation check.
+    local $ENV{PERL5LIB} = join ':', File::Spec->catdir($code_root, '..', 'core-perl', 'lib'),
+        grep { defined && length } $ENV{PERL5LIB};
+
+    my $write_metadata = sub {
+        my ($floor) = @_;
+        open my $fh, '>', $metadata or die "cannot write $metadata: $!";
+        print {$fh} JSON::PP::encode_json(
+            {
+                name           => 'Overnet-Relay',
+                version        => '0.001',
+                abstract       => 'Fixture for local runtime prerequisite handling',
+                author         => ['Overnet Project'],
+                license        => ['gpl_3'],
+                generated_by   => 'test',
+                dynamic_config => JSON::PP::false,
+                'meta-spec'    => {version => 2, url => 'https://metacpan.org/pod/CPAN::Meta::Spec'},
+                prereqs        => {
+                    runtime => {requires => {'Overnet'              => $floor, 'JSON::PP' => 0, 'perl' => '5.040'}},
+                    test    => {requires => {'JSON::Schema::Modern' => 0}},
+                },
+            }
+        );
+        close $fh or die "cannot close $metadata: $!";
+    };
+    my $run = sub {
+        my $stderr = gensym;
+        my $pid    = open3(my $in, my $out, $stderr, $^X, '-MCPAN::Meta', '-e', $installer, $metadata, $root);
+        close $in;
+        my $stdout = do { local $/; <$out>    // q{} };
+        my $errors = do { local $/; <$stderr> // q{} };
+        waitpid $pid, 0;
+        return {exit => $? >> 8, stdout => $stdout, stderr => $errors};
+    };
+
+    $write_metadata->('0.001');
+    my $missing = $run->();
+    isnt $missing->{exit}, 0, 'missing local Core fails before invoking CPAN';
+    ok !-e $args_file, 'missing local Core never asks CPAN for Overnet';
+
+    open my $module, '>', $overnet or die "cannot write $overnet: $!";
+    print {$module} "package Overnet; our \$VERSION = '0.001'; 1;\n";
+    close $module or die "cannot close $overnet: $!";
+    $write_metadata->('0.002');
+    my $stale = $run->();
+    isnt $stale->{exit}, 0, 'insufficient local Core version fails';
+    like $stale->{stderr}, qr{local\s+Overnet\s+does\s+not\s+satisfy\s+runtime\s+prerequisite}mx,
+        'insufficient version is identified';
+    ok !-e $args_file, 'insufficient local Core never asks CPAN for Overnet';
+
+    $write_metadata->('0.001');
+    my $valid = $run->();
+    is $valid->{exit}, 0, 'sufficient local Core proceeds';
+    is [_slurp($args_file) =~ /[^\n]+/gmx],
+        ['--notest', '--local-lib-contained', $root, 'JSON::PP~0'],
+        'CPAN receives other runtime requirements, not local Core, Perl or test-only modules';
+};
 for my $component (qw(core-perl relay-perl)) {
     like $builder_stage // q{}, qr{install_runtime_deps\s+/build/\Q$component\E/MYMETA[.]json}mx,
         "$component runtime prerequisites are installed separately";
