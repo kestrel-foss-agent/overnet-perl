@@ -108,6 +108,10 @@ my $irc_root     = File::Spec->catdir($project_root, 'irc-server');
 $irc_root = File::Spec->catdir($project_root, '..', 'irc-server')
     if !-f File::Spec->catfile($irc_root, 'bin', 'overnet-irc-server');
 
+# Allow bounded waits for the live client on busy CI hosts, particularly under
+# coverage instrumentation. Fast responses still complete immediately.
+my $relay_timeout_ms = 30_000;
+
 my $relay_service_script = File::Spec->catfile($code_root, 'bin', 'overnet-relay-service.pl');
 my $irc_command          = File::Spec->catfile($irc_root,  'bin', 'overnet-irc-server');
 
@@ -147,14 +151,24 @@ subtest 'relay service wrapper writes health and logs and persists SQLite state'
             ],
             content => JSON::encode_json({provenance => {type => 'native'}, body => {text => 'Persistent service'}}),
         );
-        my $published = Overnet::Core::Nostr->publish_event(relay_url => $url, event => $event->to_hash);
-        ok $published->{accepted}, 'service accepts event';
+        my $published = Overnet::Core::Nostr->publish_event(
+            relay_url  => $url,
+            event      => $event->to_hash,
+            timeout_ms => $relay_timeout_ms,
+        );
+        ok $published->{accepted}, 'service accepts event'
+            or diag 'publish result: ' . JSON::encode_json($published);
         _stop_process($proc);
         undef $proc;
         unlink $health_file;
         $proc = _spawn_process(@command);
         _wait_for_health($health_file);
-        my $events = Overnet::Core::Nostr->query_events(relay_url => $url, filters => [{ids => [$event->id]}]);
+        ok _wait_for_port_ready($port), 'relay port becomes reachable after restart';
+        my $events = Overnet::Core::Nostr->query_events(
+            relay_url  => $url,
+            filters    => [{ids => [$event->id]}],
+            timeout_ms => $relay_timeout_ms,
+        );
         is [map { $_->{id} } @{$events}], [$event->id], 'exact event survives service wrapper restart';
     };
     my $error = $@;
