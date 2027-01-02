@@ -119,6 +119,9 @@ FROM builder AS runtime-assembler
 # database remains in the image so scanners can identify every Fedora file.
 # Deriving releasever from the pinned builder prevents its tag and the package
 # repository release from drifting apart.
+# Fedora splits Perl core modules into separate RPMs. cpanm skips modules
+# already present in the builder, so list any needed core RPMs here. Avoid
+# the full perl metapackage, which also installs development tools.
 RUN FEDORA_VERSION="$(rpm -E '%{fedora}')" \
   && mkdir -p /runtime-root \
   && dnf5 --installroot=/runtime-root \
