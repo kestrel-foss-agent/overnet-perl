@@ -118,7 +118,21 @@ sub _check_publications {
     my ($port, $hosted) = @_;
     my $url = "ws://127.0.0.1:$port";
     my ($user, $delegate) = (Net::Nostr::Key->new, Net::Nostr::Key->new);
-    my $note  = $user->create_event(kind => 1, tags => [], content => 'ordinary');
+    my $note = $user->create_event(kind => 1, tags => [], content => 'ordinary');
+    my $core = $user->create_event(
+        kind => 7800,
+        tags => [
+            [overnet_v   => '0.1.0'],
+            [overnet_et  => 'chat.message'],
+            [overnet_ot  => 'chat.channel'],
+            [overnet_oid => 'irc:live:#overnet'],
+            [v           => '0.1.0'],
+            [t           => 'chat.message'],
+            [o           => 'chat.channel'],
+            [d           => 'irc:live:#overnet'],
+        ],
+        content => JSON::encode_json({provenance => {type => 'native'}, body => {text => 'hello'}}),
+    );
     my $grant = $user->create_event(
         kind    => 14142,
         content => q{},
@@ -165,49 +179,74 @@ sub _check_publications {
     my @frames = (
         qq{["EVENT",$ambiguous]},
         JSON::encode_json(['EVENT', {%{$grant->to_hash}, sig => '0' x 128}]),
-        map { JSON::encode_json(['EVENT', $_->to_hash]) } ($note, $grant, $control, $control, $allowed, $denied)
+        JSON::encode_json(['EVENT', {%{$core->to_hash},  sig => '0' x 128}]),
+        map { JSON::encode_json(['EVENT', $_->to_hash]) } ($core, $note, $grant, $control, $control, $allowed, $denied)
     );
-    push @frames, '["REQ","readback",{"kinds":[1,14142,9000,9002]}]';
+    my $filter = {kinds => [1, 7800, 14142, 9000, 9002]};
+    push @frames, JSON::encode_json(['REQ', 'readback', $filter]);
 
     my $client = AnyEvent::WebSocket::Client->new(timeout => 15);
     my $conn   = $client->connect($url)->recv;
     my $done   = AnyEvent->condvar;
     my $timer  = AnyEvent->timer(after => 15, cb => sub { $done->send(0) });
-    my (@replies, @notices, @ids);
+    my (@replies, @notices);
+    my %delivered = (live => [], readback => []);
     $conn->on(
         each_message => sub {
             my ($socket, $message) = @_;
             my $frame = JSON::decode_json($message->body);
             if ($frame->[0] eq 'OK') {
-                push @replies, [$frame->[1], $frame->[2] ? 1 : 0];
+                ok JSON::is_bool($frame->[2]), 'OK acceptance is a JSON boolean';
+                push @replies, [$frame->[1], $frame->[2] ? 1 : 0, $frame->[3]];
                 $socket->send(shift @frames);
             } elsif ($frame->[0] eq 'NOTICE') {
                 push @notices, $frame->[1];
                 $socket->send(shift @frames);
             } elsif ($frame->[0] eq 'EVENT') {
-                push @ids, $frame->[2]{id};
-            } elsif ($frame->[0] eq 'EOSE') {
+                push @{$delivered{$frame->[1]}}, [$frame->[2]{id}, $frame->[2]{sig}];
+            } elsif ($frame->[0] eq 'EOSE' && $frame->[1] eq 'live') {
+                $socket->send(shift @frames);
+            } elsif ($frame->[0] eq 'EOSE' && $frame->[1] eq 'readback') {
                 $done->send(1);
             }
         }
     );
-    $conn->send(shift @frames);
+
+    # Wait for the initial EOSE before publishing. The second subscription
+    # provides a readback and a boundary for checking the live stream.
+    $conn->send(JSON::encode_json(['REQ', 'live', $filter]));
     ok $done->recv, 'query finished after all publications';
     $conn->close;
     is scalar @notices, 1, 'one malformed frame';
     like $notices[0], qr/^invalid: malformed/, 'duplicate JSON members rejected before dispatch';
-    my $expected_replies = [
-        [$grant->id,   0],
-        [$note->id,    $hosted],
-        [$grant->id,   $hosted],
-        [$control->id, $hosted],
-        [$control->id, $hosted],
-        [$allowed->id, $hosted],
-        [$denied->id,  0],
-    ];
-    is \@replies, $expected_replies, 'only the hosted path accepts the grant and applies it within the managed group';
-    my @expected = $hosted ? ($note->id, $grant->id, $control->id, $allowed->id) : ();
-    is [sort @ids], [sort @expected], 'readback contains each accepted ID exactly once';
+    my @expected_replies = (
+        [$grant->id, 0, 'invalid: bad signature'],
+        [$core->id,  0, 'invalid: bad signature'],
+        [$core->id,  1, $hosted ? match(qr/\Aaccepted:/mx) : 'accepted: stored'],
+    );
+    if ($hosted) {
+        push @expected_replies,
+            [$note->id,    1, match(qr/\Aaccepted:/mx)],
+            [$grant->id,   1, 'accepted: stored'],
+            [$control->id, 1, 'accepted: stored'],
+            [$control->id, 1, 'accepted: duplicate'],
+            [$allowed->id, 1, 'accepted: stored'],
+            [$denied->id,  0, 'unauthorized: actor is not a channel operator'];
+    } else {
+        push @expected_replies,
+            map { [$_->id, 0, match(qr/\Ainvalid: Kind \d+ is not a recognized Overnet kind/)] }
+            ($note, $grant, $control, $control, $allowed, $denied);
+    }
+    is \@replies, \@expected_replies, 'OK frames carry the expected ID, boolean and publication reason';
+
+    # A rejected signature and the valid event have the same ID.
+    my @accepted = ($core);
+    push @accepted, $note, $grant, $control, $allowed if $hosted;
+    my @expected = map { [$_->id, $_->sig] } sort { $a->id cmp $b->id } @accepted;
+    for my $view (qw(live readback)) {
+        my @actual = sort { $a->[0] cmp $b->[0] } @{$delivered{$view}};
+        is \@actual, \@expected, "$view contains each accepted signed event once and no rejected events";
+    }
 }
 
 for my $script (qw(overnet-relay.pl overnet-authority-relay.pl)) {
