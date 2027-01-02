@@ -120,6 +120,7 @@ RUN FEDORA_VERSION="$(rpm -E '%{fedora}')" \
         perl-experimental \
         perl-File-Copy \
         perl-FindBin \
+        perl-Hash-Util-FieldHash \
         perl-interpreter \
         perl-IO-Compress \
         perl-JSON-PP \

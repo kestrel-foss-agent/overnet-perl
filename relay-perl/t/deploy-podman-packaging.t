@@ -337,6 +337,7 @@ for my $runtime_perl_package (
     perl-experimental
     perl-File-Copy
     perl-FindBin
+    perl-Hash-Util-FieldHash
     perl-IO-Compress
     perl-JSON-PP
     perl-lib
@@ -346,7 +347,7 @@ for my $runtime_perl_package (
     perl-version
     )
 ) {
-    like $containerfile_text,
+    like $runtime_assembler // q{},
         qr{^\s*\Q$runtime_perl_package\E\s*\\?$}mx,
         "runtime explicitly installs loaded Fedora module package $runtime_perl_package";
 }
