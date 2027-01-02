@@ -16,6 +16,11 @@ sub configured {
         require Overnet::Relay::Store::SQLite;
         return Overnet::Relay::Store::SQLite->new(database => $args{database});
     }
+    if ($backend eq 'postgres') {
+        croak 'store_file cannot be combined with PostgreSQL' if defined $args{store_file};
+        require Overnet::Relay::Store::Postgres;
+        return Overnet::Relay::Store::Postgres->new(database => $args{database});
+    }
     if ($backend eq 'memory') {
         croak 'memory storage cannot use a database or store_file'
             if defined $args{database} || defined $args{store_file};
@@ -135,7 +140,7 @@ resurrecting older state when evidence is missing. The file store persists them.
 
 =head2 configured
 
-Constructs the selected SQLite, memory or explicitly selected legacy file store.
+Constructs the selected SQLite, PostgreSQL, memory or explicitly selected legacy file store.
 
 =head2 check_acceptance
 

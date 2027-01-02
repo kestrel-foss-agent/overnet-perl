@@ -99,6 +99,13 @@ for my $ignore_file ($dockerignore, $containerignore) {
 ok -f $smoke_test && -s $smoke_test,                            'smoke-test script exists and is non-empty';
 ok -x $smoke_test,                                              'smoke-test script is executable';
 ok -f File::Spec->catfile($podman_dir, 'smoke-persistence.pl'), 'smoke persistence client exists';
+my $pg_smoke = File::Spec->catfile($podman_dir, 'smoke-postgres.sh');
+ok -x $pg_smoke, 'PostgreSQL smoke wrapper is executable';
+like _slurp($pg_smoke), qr{docker[.]io/library/postgres:\d+[.]\d+\@sha256:[0-9a-f]{64}}mx,
+    'PostgreSQL smoke server uses a versioned and digest-pinned official image';
+like _slurp($pg_smoke),   qr{smoke-test[.]sh.*?\$candidate}msx, 'PostgreSQL reuses ordinary role persistence smoke';
+unlike _slurp($pg_smoke), qr{--publish[	 ]}mx,                  'PostgreSQL smoke server has no published host port';
+
 like _slurp($smoke_test),
     qr{podman\s+exec.*?publish.*?podman\s+stop.*?podman\s+rm.*?start_container.*?podman\s+exec.*?query}msx,
     'smoke tests publish before replacement and retrieve afterward';
@@ -125,6 +132,7 @@ like $workflow_text, qr{apt-get\s+install[^\n]*\bpodman\b}mx,
     'workflow installs the complete Podman package for Quadlet validation';
 like $workflow_text, qr{podman\s+build}mx,                     'workflow builds the image';
 like $workflow_text, qr{\bContainerfile\b}mx,                  'workflow builds from the Containerfile';
+like $workflow_text, qr{smoke-postgres[.]sh}mx,                'workflow exercises packaged PostgreSQL client';
 like $workflow_text, qr{smoke-test\.sh}mx,                     'workflow runs the smoke test';
 like $workflow_text, qr{quadlet-check\.sh}mx,                  'workflow runs the Quadlet check';
 like $workflow_text, qr{^\s+schedule:\s*$}mx,                  'workflow rebuilds the image on a schedule';
@@ -411,6 +419,16 @@ like $runtime_assembler // q{}, qr{chroot\s+/runtime-root\s+/usr/bin/perl\s+\x{5
 like $runtime_assembler // q{},
     qr{-MDBI\s+-MDBD::SQLite\s+-MNet::Nostr::RelayStore::SQLite.*?SELECT\s+sqlite_version\(\)}msx,
     'runtime loads SQLite store and reports the actual embedded database engine version';
+like $containerfile_text,
+    qr{--local-lib-contained\s+/runtime-local\s+'Net::Nostr::RelayStore::Postgres~0[.]001000'}mx,
+    'runtime explicitly installs optional PostgreSQL client distribution';
+like $containerfile_text,
+    qr{-MDBD::Pg\s+-MNet::Nostr::RelayStore::Postgres.*?DBD::Pg->VERSION\("3[.]16[.]0"\)}msx,
+    'assembled runtime loads PostgreSQL client and verifies minimum version';
+like $toolchain_stage // q{}, qr{^\s*libpq-devel\s*\x{5c}$}mx, 'builder contains PostgreSQL client development package';
+like $runtime_assembler // q{}, qr{^\s*libpq\s*\x{5c}$}mx,     'runtime contains PostgreSQL client library';
+unlike $containerfile_text, qr{^\s*postgresql-server\b}mx, 'relay image does not include database server';
+
 like $runtime_assembler // q{},
 qr{unexpected\s+schema\s+validator\s+runtime\s+inventory.*?JSON-Schema-Corvus.*?JSON-Schema-Modern.*?Mojolicious}msx,
     'assembled runtime SBOM must include Corvus and exclude the test-only distributions';

@@ -284,8 +284,8 @@ Usage: overnet-relay.pl [options]
   --idle-timeout SECONDS
   --shutdown-timeout SECONDS
   --service-policy NAME=VALUE
-  --store-backend sqlite|memory    default sqlite
-  --database PATH                  default relay.sqlite
+  --store-backend sqlite|postgres|memory    default sqlite
+  --database PATH_OR_DSN           default relay.sqlite (PostgreSQL requires dbi:Pg: DSN)
   --store-file PATH                explicit legacy JSON append log
   --health-file PATH
   --log-file PATH

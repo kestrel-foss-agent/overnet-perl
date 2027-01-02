@@ -261,7 +261,8 @@ Commonly adjusted arguments:
 | `--max-connections-per-ip` | Per-IP connection cap. |
 | `--event-rate-limit` | Publish rate limit as `COUNT/SECONDS`. |
 | `--service-policy NAME=VALUE` | Per-operation access policy (`publish`, `query`, `subscribe`, `sync`, `object_read`). |
-| `--database` | SQLite database path; must stay inside the mounted volume. |
+| `--store-backend` | SQLite (default), PostgreSQL (`postgres`) or ephemeral memory. |
+| `--database` | SQLite path (inside the mounted volume) or an explicit PostgreSQL DSN. |
 
 Run `podman run --rm quay.io/overnet/relay:main relay --help` for the full
 argument list. Replace `relay` with `authority` for the authority relay.
@@ -280,7 +281,17 @@ podman volume inspect overnet-relay-store
 Reserve extra space for the database journal and backups. The event limit preserves existing
 records even when lowered. Stop the relay before taking a quiescent database
 backup, and restore using a separate path in trusted private storage. The
-legacy append-log backup helper is not a SQLite backup tool.
+legacy append-log backup helper is not a SQL backup tool.
+
+The image also contains the optional PostgreSQL client driver. To use a
+separately managed PostgreSQL database, replace the unit's SQLite storage
+arguments with `--store-backend postgres --database 'dbi:Pg:...'` and configure
+libpq credentials and certificate verification via the deployment environment
+and mounted private files. Do not put passwords in Quadlet arguments or the
+DSN. Keep separate databases or schemas for the two relay roles. PostgreSQL
+is not included as a database server, and the supplied units retain SQLite
+by default. See [optional PostgreSQL backend](../../README.md#optional-postgresql-backend)
+for the transaction, backup and operational constraints.
 See the [replication and recovery notes](../../README.md#replication-and-recovery)
 before restoring a backup or sharing inventory with a peer.
 

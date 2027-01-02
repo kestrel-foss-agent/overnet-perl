@@ -42,10 +42,47 @@ The relay CLIs default to SQLite with local databases `relay.sqlite` and
 persistent path, or `--store-backend memory` for deliberately ephemeral
 tests. Both packaged relay units use separate databases on their persistent
 volumes. The event and local admission/retention evidence share a transaction.
-A database lock has a bounded 100ms busy wait; a storage failure is reported
+SQLite has a bounded 100ms writer busy wait; a storage failure is reported
 as unavailable, not as accepted. An uncertain commit outcome requires reopening
 and inspecting the durable state before retrying. No legacy log migration is
 required; `--store-file PATH` explicitly selects the experimental append log.
+
+### Optional PostgreSQL backend
+
+Install [Net::Nostr::RelayStore::Postgres 0.001000 or newer](https://metacpan.org/release/NHUBBARD/Net-Nostr-RelayStore-Postgres-0.001000)
+and its DBD::Pg dependency for a native deployment. The packaged relay image
+includes the PostgreSQL client library and driver, not a database server.
+Provision a dedicated database (or dedicated schema) for each relay, using a
+role able to create and write its own tables. Select it explicitly:
+
+```sh
+overnet-relay.pl --store-backend postgres --database 'dbi:Pg:dbname=overnet;host=db.example.test;sslmode=verify-full;connect_timeout=5'
+```
+
+The authority relay accepts the same storage arguments; retain its other
+required configuration. Set `OVERNET_RELAY_STORE_BACKEND=postgres` and the
+DSN in `OVERNET_RELAY_DATABASE` in a native systemd deployment. Use
+libpq's normal user, password-file and certificate configuration, without
+putting passwords in the DSN, service unit or process arguments. For a
+remote database, configure certificate verification and the trust root.
+
+Each SQL backend composes Net::Nostr's event store with Overnet's local
+evidence on a single owned connection. PostgreSQL uses serializable write
+transactions, a 100ms lock timeout, a 5-second statement timeout and
+server cursors. This bounds server-side lock and statement waits, not the
+entire cost of a failed network connection. Use one relay writer per
+database or dedicated schema. PostgreSQL's discard-marker index uses a
+fixed-size digest to accommodate long valid object IDs; the original
+exact key remains stored and is checked to prevent mistaken identity.
+No SQLite-to-PostgreSQL migration is provided. Back up the dedicated
+database or schema using PostgreSQL's normal backup tools, including both
+Net::Nostr tables and Overnet evidence in a consistent snapshot.
+
+The shared SQL integration tests run without PostgreSQL by default. To
+exercise both stores, provide `OVERNET_TEST_POSTGRES_DSN` for a **disposable
+test database**, using appropriate libpq credential configuration. The
+tests create and remove their own temporary schemas and CI exercises both
+backends, including the coverage gate.
 
 ## Replication and recovery
 
@@ -76,7 +113,7 @@ SQLite's backup API or copy the complete quiescent database after confirming
 that no other process is using it; do not copy only the main file while a
 journal or WAL is active. Restore to a new database path with the relay stopped,
 then verify both retained events and admission receipts. The existing backup
-CLI is for the explicit legacy append-log backend only, not SQLite.
+CLI is for the explicit legacy append-log backend only, not SQL storage.
 
 ## Hosted channels
 

@@ -1,4 +1,7 @@
 use strictures 2;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Overnet::Test::Postgres qw(with_schema);
 use Test2::V0;
 use File::Temp qw(tempdir);
 use JSON       ();
@@ -143,10 +146,13 @@ sub _named_move {
         resolve        => sub { return $route },
         activation_for => sub { my ($group, $id) = @_; return $sessions{$group}{$id} },
     };
-    my %base    = (relay_url => $url, grant_kind => 14142, clock => sub {$clock}, naming => $naming);
-    my $path    = "$directory/named.$backend";
-    my %storage = $backend eq q{sqlite} ? (database => $path) : (store_file => $path);
-    my $open    = sub {
+    my %base = (relay_url => $url, grant_kind => 14142, clock => sub {$clock}, naming => $naming);
+    my $path = "$directory/named.$backend";
+    my %storage =
+          $backend eq 'postgres' ? (store_backend => 'postgres', database => $ENV{OVERNET_TEST_POSTGRES_DSN})
+        : $backend eq 'sqlite'   ? (database => $path)
+        :                          (store_file => $path);
+    my $open = sub {
         my ($key, @options) = @_;
         return build_authoritative_relay(%base, snapshot_pubkeys => [$key->pubkey_hex], %storage, @options);
     };
@@ -334,6 +340,11 @@ sub _named_move {
 
 subtest "same URL hosting move retains signed state and requires a fresh session ($_)" => sub { _named_move($_) }
     for qw(file sqlite);
+if ($ENV{OVERNET_TEST_POSTGRES_DSN}) {
+    subtest 'same URL hosting move retains signed state and requires a fresh session (postgres)' => sub {
+        with_schema(sub { _named_move('postgres') });
+    };
+}
 
 subtest 'authority transport binds strict wire validation to new connections' => sub {
     my $transport = build_authoritative_relay(relay_url => 'ws://authority.test', grant_kind => 14142);

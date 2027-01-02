@@ -27,6 +27,7 @@ deploy/podman/publish-image.sh
 deploy/podman/registry-tag-digest.sh
 deploy/podman/smoke-test.sh
 deploy/podman/smoke-persistence.pl
+deploy/podman/smoke-postgres.sh
 deploy/podman/syft.yaml
 deploy/podman/validate-sbom.pl
 deploy/podman/verify-bytes-random-secure-fork.pl
@@ -38,6 +39,8 @@ lib/Overnet/Relay/Deploy.pm
 lib/Overnet/Relay/Info.pm
 lib/Overnet/Relay/ProfileContracts.pm
 lib/Overnet/Relay/Store/File.pm
+lib/Overnet/Relay/Store/Postgres.pm
+lib/Overnet/Relay/Store/SQL.pm
 lib/Overnet/Relay/Store/SQLite.pm
 lib/Overnet/Relay/Sync.pm
 lib/Overnet/Relay/Sync/Config.pm
@@ -58,6 +61,7 @@ t/deploy-packaging.t
 t/deploy-podman-packaging.t
 t/deploy-restore-drill-live.t
 t/deploy-service-live.t
+t/lib/Overnet/Test/Postgres.pm
 t/manifest-skip-policy.t
 t/perl-sbom-generation.t
 t/program-irc-authority-coordinator.t
@@ -87,7 +91,7 @@ t/relay-live.t
 t/relay-ops-live.t
 t/relay-profile-contracts.t
 t/relay-store-file.t
-t/relay-store-sqlite.t
+t/relay-store-sql.t
 t/relay-sync-cli-live.t
 t/relay-sync-config.t
 t/relay-sync-live.t

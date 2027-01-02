@@ -187,8 +187,8 @@ Usage: overnet-authority-relay.pl [options]
   --port PORT
   --relay-url URL
   --grant-kind KIND
-  --store-backend sqlite|memory    default sqlite
-  --database PATH                  default authority-relay.sqlite
+  --store-backend sqlite|postgres|memory    default sqlite
+  --database PATH_OR_DSN           default authority-relay.sqlite (PostgreSQL requires dbi:Pg: DSN)
   --store-file PATH                explicit legacy JSON append log
   --max-content-events N     evict older ordinary content above N events (opt-in)
                              retain group state, snapshots and grants separately

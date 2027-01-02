@@ -3,6 +3,8 @@ use strictures 2;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Overnet::Test::Postgres qw(with_schema);
 use IO::Socket::INET;
 use IPC::Open3 qw(open3);
 use JSON       ();
@@ -115,42 +117,62 @@ my $relay_timeout_ms = 30_000;
 my $relay_service_script = File::Spec->catfile($code_root, 'bin', 'overnet-relay-service.pl');
 my $irc_command          = File::Spec->catfile($irc_root,  'bin', 'overnet-irc-server');
 
-subtest 'relay service wrapper writes health and logs and persists SQLite state' => sub {
+sub _relay_restart {
+    my ($postgres_dsn, $authority) = @_;
     my $dir         = tempdir(CLEANUP => 1);
     my $port        = _free_port();
     my $health_file = File::Spec->catfile($dir, 'relay-health.json');
     my $log_file    = File::Spec->catfile($dir, 'relay.log');
-    my $database    = File::Spec->catfile($dir, 'relay-store.sqlite');
+    my $database    = $postgres_dsn // File::Spec->catfile($dir, 'relay-store.sqlite');
     my $url         = "ws://127.0.0.1:$port";
-    my @command     = (
-        $^X,             $relay_service_script, '--host',     '127.0.0.1',
-        '--port',        $port,                 '--database', $database,
-        '--health-file', $health_file,          '--log-file', $log_file,
+    my $script =
+        $authority ? File::Spec->catfile($code_root, 'bin', 'overnet-authority-relay.pl') : $relay_service_script;
+    my @command = (
+        $^X,          $script,   '--host',        '127.0.0.1',  '--port',     $port,
+        '--database', $database, '--health-file', $health_file, '--log-file', $log_file,
     );
 
+    push @command, '--store-backend', 'postgres' if defined $postgres_dsn;
+    push @command, '--relay-url', $url, '--grant-kind', '14142' if $authority;
     my $proc = _spawn_process(@command);
     eval {
         my $health = _wait_for_health($health_file);
         is $health->{listen_port}, $port, 'relay health reports the listening port';
         ok _wait_for_port_ready($port), 'relay port becomes reachable';
         ok -f $log_file,                'relay log file was created';
-        ok -f $database,                'selected SQLite path was created';
+        ok -f $database,                'selected SQLite path was created' if !defined $postgres_dsn;
 
         my $object = 'irc:wrapper:#sqlite';
-        my $event  = Net::Nostr::Key->new->create_event(
-            kind => 37_800,
-            tags => [
-                [overnet_v   => '0.1.0'],
-                [overnet_et  => 'chat.topic'],
-                [overnet_ot  => 'chat.channel'],
-                [overnet_oid => $object],
-                [v           => '0.1.0'],
-                [t           => 'chat.topic'],
-                [o           => 'chat.channel'],
-                [d           => $object]
-            ],
-            content => JSON::encode_json({provenance => {type => 'native'}, body => {text => 'Persistent service'}}),
-        );
+        my $event;
+        if ($authority) {
+            $event = Net::Nostr::Key->new->create_event(
+                kind    => 14142,
+                content => q{},
+                tags    => [
+                    [relay      => $url],
+                    [server     => 'irc://service.test/network'],
+                    [delegate   => Net::Nostr::Key->new->pubkey_hex],
+                    [session    => 'restart-test'],
+                    [expires_at => (int(time()) + 600) . q{}],
+                ],
+            );
+        } else {
+            $event = Net::Nostr::Key->new->create_event(
+                kind => 37_800,
+                tags => [
+                    [overnet_v   => '0.1.0'],
+                    [overnet_et  => 'chat.topic'],
+                    [overnet_ot  => 'chat.channel'],
+                    [overnet_oid => $object],
+                    [v           => '0.1.0'],
+                    [t           => 'chat.topic'],
+                    [o           => 'chat.channel'],
+                    [d           => $object]
+                ],
+                content =>
+                    JSON::encode_json({provenance => {type => 'native'}, body => {text => 'Persistent service'}}),
+            );
+        }
         my $published = Overnet::Core::Nostr->publish_event(
             relay_url  => $url,
             event      => $event->to_hash,
@@ -174,7 +196,20 @@ subtest 'relay service wrapper writes health and logs and persists SQLite state'
     my $error = $@;
     _stop_process($proc);
     die $error if $error;
+    return;
+}
+
+subtest 'relay service wrapper writes health and logs and persists SQLite state' => sub {
+    _relay_restart(undef, 0);
 };
+if ($ENV{OVERNET_TEST_POSTGRES_DSN}) {
+    subtest 'relay service wrapper persists PostgreSQL state across restart' => sub {
+        with_schema(sub { _relay_restart($_[0], 0) });
+    };
+    subtest 'authority relay persists PostgreSQL grant across restart' => sub {
+        with_schema(sub { _relay_restart($_[0], 1) });
+    };
+}
 
 subtest 'IRC service wrapper writes health logs and TLS material' => sub {
     my $dir                  = tempdir(CLEANUP => 1);

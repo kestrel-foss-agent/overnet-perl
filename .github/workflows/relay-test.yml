@@ -30,6 +30,20 @@ jobs:
       matrix:
         perl: ['5.40', 'latest']
     name: Perl ${{ matrix.perl }}
+    services:
+      postgres:
+        image: docker.io/library/postgres:17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_USER: overnet_test
+          POSTGRES_PASSWORD: overnet-test-local-only
+          POSTGRES_DB: overnet_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U overnet_test -d overnet_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/irc-server/lib:${{ github.workspace }}/adapter-irc-perl/lib
       PERL_LOCAL_LIB_ROOT: /home/runner/perl5
@@ -61,13 +75,20 @@ jobs:
 
       - name: Install dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev
           sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
           cpanm --local-lib ~/perl5 --installdeps ./core-perl
           cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --notest 'Net::Nostr::RelayStore::Postgres~0.001000'
           cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
 
       - name: Run tests
         working-directory: relay-perl
+        env:
+          OVERNET_TEST_POSTGRES_DSN: dbi:Pg:dbname=overnet_test;host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }}
+          PGUSER: overnet_test
+          PGPASSWORD: overnet-test-local-only
         run: |
           prove -r -l -v t/
           prove -r -l -v xt/author/
@@ -81,6 +102,20 @@ jobs:
     runs-on: ubuntu-latest
     name: Devel::Cover gate
     timeout-minutes: 90
+    services:
+      postgres:
+        image: docker.io/library/postgres:17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_USER: overnet_test
+          POSTGRES_PASSWORD: overnet-test-local-only
+          POSTGRES_DB: overnet_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U overnet_test -d overnet_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       PERL5LIB: /home/runner/perl5/lib/perl5:${{ github.workspace }}/core-perl/lib:${{ github.workspace }}/irc-server/lib:${{ github.workspace }}/adapter-irc-perl/lib
       PERL_LOCAL_LIB_ROOT: /home/runner/perl5
@@ -111,9 +146,12 @@ jobs:
 
       - name: Install dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev
           sh ./core-perl/maint/install-net-nostr.sh --local-lib ~/perl5 --notest
           cpanm --local-lib ~/perl5 --installdeps ./core-perl
           cpanm --local-lib ~/perl5 --installdeps ./relay-perl
+          cpanm --local-lib ~/perl5 --notest 'Net::Nostr::RelayStore::Postgres~0.001000'
           cpanm --local-lib ~/perl5 --notest ./overnet-perl-style
           cpanm --local-lib ~/perl5 --notest Devel::Cover
           echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
@@ -121,6 +159,9 @@ jobs:
       - name: Enforce per-file coverage floors
         working-directory: relay-perl
         env:
+          OVERNET_TEST_POSTGRES_DSN: dbi:Pg:dbname=overnet_test;host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }}
+          PGUSER: overnet_test
+          PGPASSWORD: overnet-test-local-only
           OVERNET_COVERAGE: '1'
           HARNESS_OPTIONS: 'j2'
         run: prove -l -v xt/author/devel-cover.t

@@ -537,7 +537,7 @@ sub _accept_overnet_event {
     local $self->{_admission_time} = time;    ## no critic (Variables::ProhibitLocalVars) -- Bind one trusted clock reading for nested authorization.
 
     my $result;
-    if ($self->store->isa('Overnet::Relay::Store::SQLite')) {
+    if ($self->store->isa('Overnet::Relay::Store::SQL')) {
         $result = eval { $self->_admit_overnet_event($event, \%opts, 1) };
         if (!$result) {
             carp "Overnet event storage failed: $EVAL_ERROR";

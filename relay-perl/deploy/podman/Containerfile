@@ -27,6 +27,7 @@ RUN dnf5 --assumeyes \
         glibc-devel \
         gmp-devel \
         gzip \
+        libpq-devel \
         make \
         openssl-devel \
         patch \
@@ -91,6 +92,7 @@ RUN install_runtime_deps() { \
       perl Makefile.PL INSTALL_BASE=/runtime-local \
   && make pure_install \
   && install_runtime_deps /build/relay-perl/MYMETA.json \
+  && cpanm --notest --local-lib-contained /runtime-local 'Net::Nostr::RelayStore::Postgres~0.001000' \
   && cd /build/relay-perl \
   && make realclean \
   && PERL5LIB=/runtime-local/lib/perl5 \
@@ -128,6 +130,7 @@ RUN FEDORA_VERSION="$(rpm -E '%{fedora}')" \
       install \
         ca-certificates \
         gmp \
+        libpq \
         openssl-libs \
         perl-Compress-Raw-Zlib \
         perl-Digest-SHA \
@@ -190,6 +193,8 @@ RUN install -d -m 0755 \
       --output /runtime-root/usr/share/overnet/sbom/perl-distributions.spdx.json \
   && /usr/bin/perl -MJSON::PP -e 'local $/; my $sbom = decode_json(<>); \
       my %dist = map { $_->{name} => 1 } @{$sbom->{packages}}; \
+      die "missing PostgreSQL client runtime inventory" \
+          unless $dist{"Net-Nostr-RelayStore-Postgres"} && $dist{"DBD-Pg"}; \
       die "unexpected schema validator runtime inventory" \
           unless $dist{"JSON-Schema-Corvus"} && !$dist{"JSON-Schema-Modern"} && !$dist{"Mojolicious"};' \
       /runtime-root/usr/share/overnet/sbom/perl-distributions.spdx.json \
@@ -228,6 +233,11 @@ RUN install -d -m 0755 \
       -e 'Net::Nostr::RelayStore::SQLite->VERSION("0.001000"); \
           my $dbh = DBI->connect("dbi:SQLite:dbname=:memory:", "", "", {RaiseError => 1}); \
           print "Net::Nostr::RelayStore::SQLite $Net::Nostr::RelayStore::SQLite::VERSION; DBD::SQLite $DBD::SQLite::VERSION; SQLite ", $dbh->selectrow_array("SELECT sqlite_version()"), "\n";' \
+  && PERL5LIB=/opt/overnet/perl5/lib/perl5 \
+      chroot /runtime-root /usr/bin/perl \
+      -MDBD::Pg -MNet::Nostr::RelayStore::Postgres -MOvernet::Relay::Store::Postgres \
+      -e 'Net::Nostr::RelayStore::Postgres->VERSION("0.001000"); DBD::Pg->VERSION("3.16.0"); \
+          print "Net::Nostr::RelayStore::Postgres $Net::Nostr::RelayStore::Postgres::VERSION; DBD::Pg $DBD::Pg::VERSION\n";' \
   && PERL5LIB=/opt/overnet/perl5/lib/perl5 \
       chroot /runtime-root /usr/bin/perl \
       /opt/overnet/bin/entrypoint.pl relay --help >/dev/null \

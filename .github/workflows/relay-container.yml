@@ -76,6 +76,9 @@ jobs:
             overnet-relay:ci \
             relay-perl/deploy/podman/overnet-authority-relay.container
 
+      - name: Smoke-test PostgreSQL storage in both relay roles
+        run: relay-perl/deploy/podman/smoke-postgres.sh overnet-relay:ci
+
       - name: Validate the Quadlet units
         run: relay-perl/deploy/podman/quadlet-check.sh
 
@@ -189,6 +192,9 @@ jobs:
           relay-perl/deploy/podman/smoke-test.sh \
             overnet-relay:ci \
             relay-perl/deploy/podman/overnet-authority-relay.container
+
+      - name: Smoke-test PostgreSQL storage in both relay roles
+        run: relay-perl/deploy/podman/smoke-postgres.sh overnet-relay:ci
 
       - name: Validate the Quadlet units
         run: relay-perl/deploy/podman/quadlet-check.sh

@@ -73,7 +73,7 @@ sub build_authoritative_relay {
                 return @decision if @decision;
                 return _reject('unavailable: named authorization failed');
             }
-            if ($relay->store->isa('Overnet::Relay::Store::SQLite')) {
+            if ($relay->store->isa('Overnet::Relay::Store::SQL')) {
                 my @decision = eval { _authorize_event(%admission) };
                 return @decision if @decision;
                 return _reject('unavailable: authority authorization failed');
@@ -1044,7 +1044,7 @@ sub _group_events {
 sub _group_event_candidates {
     my ($store, $group_id) = @_;
 
-    if (blessed($store) && $store->isa('Overnet::Relay::Store::SQLite')) {
+    if (blessed($store) && $store->isa('Overnet::Relay::Store::SQL')) {
         my %candidate_kinds = (%GROUP_EVENT_KIND, %GROUP_SNAPSHOT_KIND);
         my @candidates;
         my %seen;

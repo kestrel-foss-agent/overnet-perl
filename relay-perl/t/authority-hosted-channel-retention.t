@@ -1,4 +1,7 @@
 use strictures 2;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Overnet::Test::Postgres qw(with_schema);
 
 use Test2::V0;
 use File::Temp qw(tempdir);
@@ -235,12 +238,12 @@ subtest 'derived membership is unchanged by content eviction' => sub {
     is $roles{bounded}, $roles{unbounded}, 'the same members are derived whether or not content was evicted';
 };
 
-subtest 'SQLite retention and authority receipts survive restart' => sub {
-    my $path  = tempdir(CLEANUP => 1) . '/authority.sqlite';
-    my $relay = _relay(database => $path, max_content_events => 5);
-    my $grant = _seed_operator($relay);
-    my @ids   = _churn_content($relay, 15);
-    is _present($relay, @ids), 5, 'SQLite retention retains configured amount';
+sub _sql_retention {
+    my (%storage) = @_;
+    my $relay     = _relay(%storage, max_content_events => 5);
+    my $grant     = _seed_operator($relay);
+    my @ids       = _churn_content($relay, 15);
+    is _present($relay, @ids), 5, 'SQL retention retains configured amount';
     ok $relay->store->get_by_id($grant->id), 'grant retained';
     my $state = Overnet::Authority::HostedChannel::Relay::_derive_group_state(
         relay    => $relay,
@@ -250,7 +253,7 @@ subtest 'SQLite retention and authority receipts survive restart' => sub {
     my @authoritative = grep { $_->kind == 9000 } @{$relay->store->all_events};
     my $receipt       = $relay->store->acceptance_for($authoritative[0]->id);
     undef $relay;
-    $relay = _relay(database => $path, max_content_events => 5);
+    $relay = _relay(%storage, max_content_events => 5);
     is $relay->store->acceptance_for($authoritative[0]->id), $receipt, 'receipt survives restart';
     $state = Overnet::Authority::HostedChannel::Relay::_derive_group_state(relay => $relay, group_id => $GROUP_ID);
     is [sort keys %{$state->{members}}], \@members, 'same derived group history after restart';
@@ -258,6 +261,18 @@ subtest 'SQLite retention and authority receipts survive restart' => sub {
     ok $accepted, 'ordinary content still admitted' or diag($reason);
     is _present($relay, @ids), 4, 'retention continues after restart';
     ok $relay->store->get_by_id($grant->id), 'authority evidence not evicted';
+    return;
+}
+
+subtest 'SQLite retention and authority receipts survive restart' => sub {
+    my $path = tempdir(CLEANUP => 1) . '/authority.sqlite';
+    _sql_retention(database => $path);
 };
+
+if ($ENV{OVERNET_TEST_POSTGRES_DSN}) {
+    subtest 'PostgreSQL retention and authority receipts survive restart' => sub {
+        with_schema(sub { _sql_retention(store_backend => 'postgres', database => $_[0]) });
+    };
+}
 
 done_testing;

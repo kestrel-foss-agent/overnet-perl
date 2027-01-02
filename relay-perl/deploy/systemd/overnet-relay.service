@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=OVERNET_RELAY_MAX_EVENTS=10000
+Environment=OVERNET_RELAY_STORE_BACKEND=sqlite
 EnvironmentFile=/etc/overnet/overnet-relay.env
 ExecStart=overnet-relay-service.pl \
   --host ${OVERNET_RELAY_HOST} \
@@ -16,6 +17,7 @@ ExecStart=overnet-relay-service.pl \
   --version ${OVERNET_RELAY_VERSION} \
   --relay-profile ${OVERNET_RELAY_PROFILE} \
   --max-events ${OVERNET_RELAY_MAX_EVENTS} \
+  --store-backend ${OVERNET_RELAY_STORE_BACKEND} \
   --database ${OVERNET_RELAY_DATABASE} \
   --health-file ${OVERNET_RELAY_HEALTH_FILE} \
   --log-file ${OVERNET_RELAY_LOG_FILE} \

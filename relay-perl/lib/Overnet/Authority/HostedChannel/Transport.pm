@@ -89,7 +89,7 @@ sub _handle_event {
 }
 
 # The parent invokes this inside its event transaction, before any OK or
-# broadcast. SQLite retention must participate in that same transaction.
+# broadcast. SQL retention must participate in that same transaction.
 sub _apply_event {
     my ($self, $event) = @_;
     my $result = $self->SUPER::_apply_event($event);
