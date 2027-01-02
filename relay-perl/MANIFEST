@@ -39,6 +39,7 @@ lib/Overnet/Relay/ProfileContracts.pm
 lib/Overnet/Relay/Store/File.pm
 lib/Overnet/Relay/Sync.pm
 lib/Overnet/Relay/Sync/Config.pm
+lib/Overnet/Relay/Transport.pm
 lib/Overnet/Test/ClientInteropHooks.pm
 LICENSE
 Makefile.PL
