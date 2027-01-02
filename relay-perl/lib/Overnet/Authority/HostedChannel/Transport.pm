@@ -26,8 +26,7 @@ sub _handle_event {
         eval { Overnet::Core::Nostr::Event->assert_wire_types($event->to_hash); 1 }
         ? $self->_validate_event($event)
         : 'invalid: malformed event';
-    my $authoritative =
-        Overnet::Authority::HostedChannel::Relay::is_authoritative_kind($event->kind, $self->{authority_grant_kind});
+    my $authoritative = Overnet::Authority::HostedChannel::Relay::is_authoritative_kind($event->kind);
     if (!$error && !$authoritative) {
         my $before = $self->store->get_by_id($event->id);
         $self->SUPER::_handle_event($connection_id, $event);

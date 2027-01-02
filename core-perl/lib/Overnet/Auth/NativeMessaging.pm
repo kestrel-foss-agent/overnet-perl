@@ -8,6 +8,7 @@ use List::Util qw(any);
 
 use Overnet::Auth::SocketIO;
 use Overnet::Auth::Exchange;
+use Overnet::Authority::Delegation ();
 use Overnet::Program::Protocol;
 
 use Overnet::Core::JSON ();
@@ -192,7 +193,7 @@ sub _browser_challenge {
             || !_text($grant->{relay_url},  2048)
             || !_text($grant->{session_id}, 512)
             || $grant->{delegate_pubkey} !~ /\A[0-9a-f]{64}\z/mxs
-            || $grant->{grant_kind} ne '14142'
+            || $grant->{grant_kind} ne Overnet::Authority::Delegation::delegation_grant_kind()
             || $grant->{expires_at} !~ /\A[0-9]{1,12}\z/mxs
             || $grant->{expires_at} <= time
             || $grant->{expires_at} > time + 86_400) {

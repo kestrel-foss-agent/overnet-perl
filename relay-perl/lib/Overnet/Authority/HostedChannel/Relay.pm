@@ -27,8 +27,15 @@ sub _validate_options {
     if (!(defined $args{relay_url} && !ref($args{relay_url}) && length($args{relay_url}))) {
         croak 'relay_url is required';
     }
-    if (!(defined $args{grant_kind} && !ref($args{grant_kind}) && $args{grant_kind} =~ /\A[1-9]\d*\z/mxs)) {
-        croak 'grant_kind must be a positive integer';
+    if (
+        exists $args{grant_kind}
+        && !(
+               defined $args{grant_kind}
+            && !ref($args{grant_kind})
+            && $args{grant_kind} eq Overnet::Authority::Delegation::delegation_grant_kind()
+        )
+    ) {
+        croak 'grant_kind must be 14142';
     }
     if (defined $args{store_file} && (ref($args{store_file}) || $args{store_file} eq q{})) {
         croak 'store_file must be a non-empty string';
@@ -63,7 +70,6 @@ sub build_authoritative_relay {
             my %admission = (
                 relay            => $relay,
                 relay_url        => $args{relay_url},
-                grant_kind       => 0 + $args{grant_kind},
                 snapshot_signers => $snapshot_signers,
                 now              => $relay->{authority_admission_time} // $clock->(),
                 event            => $event,
@@ -85,16 +91,14 @@ sub build_authoritative_relay {
 
     $relay_args{store} //= Overnet::Relay::Store->new;
     my $retained_content = _retained_content($relay_args{store}, \%args);
-    $relay                         = Overnet::Authority::HostedChannel::Transport->new(%relay_args);
-    $relay->{authority_grant_kind} = 0 + $args{grant_kind};
-    $relay->{authority_clock}      = $clock;
-    $relay->{authority_on_stored}  = sub {
+    $relay                        = Overnet::Authority::HostedChannel::Transport->new(%relay_args);
+    $relay->{authority_clock}     = $clock;
+    $relay->{authority_on_stored} = sub {
         my ($event) = @_;
         _retain_content(
             relay              => $relay,
             retained_content   => $retained_content,
             max_content_events => $args{max_content_events},
-            grant_kind         => $args{grant_kind},
             event              => $event
         );
     };
@@ -111,7 +115,7 @@ sub _retained_content {
         if $args->{naming} && !$store->can('acceptance_for');
     my @content;
     for my $event (reverse @{$store->all_events || []}) {
-        if (!is_authoritative_kind($event->kind, $args->{grant_kind})) {
+        if (!is_authoritative_kind($event->kind)) {
             push @content, $event->id;
         } elsif (!$args->{naming} && $store->can('acceptance_for')) {
             my $receipt = $store->acceptance_for($event->id);
@@ -249,12 +253,12 @@ sub _authorize_event {
         for my $id (@{$request->event_ids}) {
             my $target = $args{relay}->store->get_by_id($id);
             return _reject('unauthorized: cannot delete authority history')
-                if $target && is_authoritative_kind($target->kind, $args{grant_kind});
+                if $target && is_authoritative_kind($target->kind);
         }
         for my $address (@{$request->addresses}) {
             my ($kind) = $address =~ /\A([0-9]+):/mxs;
             return _reject('unauthorized: cannot delete authority history')
-                if defined $kind && is_authoritative_kind($kind, $args{grant_kind});
+                if defined $kind && is_authoritative_kind($kind);
         }
         return _accept();
     }
@@ -412,7 +416,6 @@ sub _delegated_context {
         control_event    => 1,
         relay            => $args{relay},
         relay_url        => $args{relay_url},
-        grant_kind       => $args{grant_kind},
         snapshot_signers => $args{snapshot_signers},
         bootstrap_pubkey => $args{bootstrap_pubkey},
         grant_context    => $args{grant_context},
@@ -429,10 +432,10 @@ sub _delegated_context {
 # be evicted: the group events state is derived from, the snapshots, and the
 # delegation grants control events are resolved against.
 sub is_authoritative_kind {
-    my ($kind, $grant_kind) = @_;
+    my ($kind) = @_;
     return 1 if $GROUP_EVENT_KIND{$kind};
     return 1 if $GROUP_SNAPSHOT_KIND{$kind};
-    return 1 if defined $grant_kind && $kind == $grant_kind;
+    return 1 if $kind == Overnet::Authority::Delegation::delegation_grant_kind();
     return 0;
 }
 
@@ -455,7 +458,7 @@ sub _retain_content {
     my (%args) = @_;
     my $max = $args{max_content_events};
     return 0 if !defined $max;
-    return 0 if is_authoritative_kind($args{event}->kind, $args{grant_kind});
+    return 0 if is_authoritative_kind($args{event}->kind);
 
     my $retained = $args{retained_content};
     push @{$retained}, $args{event}->id;
@@ -483,7 +486,6 @@ sub _verify_delegation_grant {
         event        => $context->{event},
         actor_pubkey => $context->{actor_pubkey},
         relay_url    => $context->{relay_url},
-        grant_kind   => $context->{grant_kind},
         now          => $context->{now},
         %{$context->{grant_context} || {}},
     );
@@ -1240,7 +1242,6 @@ Version 0.001.
 
   my $relay = build_authoritative_relay(
     relay_url        => 'ws://127.0.0.1:7777',
-    grant_kind       => 14142,
     snapshot_pubkeys => ['0f' x 32],
   );
 
@@ -1251,7 +1252,7 @@ authority operation.
 
 Control events (kinds 9000, 9001, 9002, 9009, 9021, and 9022) are accepted
 only when their C<overnet_authority> tag resolves to a delegation grant event
-stored at this relay that has the configured grant kind, is signed by the
+stored at this relay that has kind 14142, is signed by the
 event's C<overnet_actor> pubkey, delegates to the event's signing pubkey, is
 bound to this relay's URL, carries C<server> and C<session> tags, and is
 unexpired at both the control event's C<created_at> and the relay's current
@@ -1284,9 +1285,10 @@ Returns whether the kind belongs to hosted-channel authority history.
 =head2 build_authoritative_relay
 
 Creates a relay configured with hosted-channel authorization hooks. Accepts
-C<relay_url>, C<grant_kind>, optional C<store> or C<store_file>, and optional
+C<relay_url>, optional C<store> or C<store_file>, and optional
 C<snapshot_pubkeys> (an array reference of 64-character lowercase hex pubkeys
-allowed to sign authoritative group snapshots).
+allowed to sign authoritative group snapshots). The legacy C<grant_kind>
+option is optional and must be 14142 if supplied.
 
 Set C<max_content_events> to a positive integer to evict older ordinary
 content after a publication exceeds that limit. The default keeps all

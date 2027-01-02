@@ -402,7 +402,6 @@ sub _test_transfer {
         return Overnet::Authority::Delegation->verify_delegated_action_grant(
             event         => $event,
             grant         => $grant{$id},
-            grant_kind    => 14_142,
             actor_pubkey  => $keys{alice}->pubkey_hex,
             relay_url     => $new->{relay_url},
             now           => $move->{now},
